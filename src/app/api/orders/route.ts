@@ -210,13 +210,12 @@ export const POST = route(async (req: NextRequest) => {
       [storeIds],
     );
     for (const owner of owners) {
-      const units = lines.filter((l) => l.product.store_id === owner.id).reduce((sum, l) => sum + l.quantity, 0);
+      // Kept to one short line so it reads fully on a phone; it opens the order.
       await notify(
         {
           userId: owner.owner_id,
           type: "order",
-          title: `New order ${id}`,
-          body: `${session.username} ordered ${units} ${units === 1 ? "item" : "items"} from your store.`,
+          title: "New order",
           link: `/seller/orders/${id}`,
         },
         client,

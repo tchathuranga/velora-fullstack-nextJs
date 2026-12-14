@@ -1,12 +1,19 @@
 "use client";
 
-import { Suspense, useEffect, useRef, useState } from "react";
+import { Suspense, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { LogIn } from "lucide-react";
 import { useAuth } from "@/context/AuthContext";
 import { useUnreadMessages } from "@/lib/useUnreadMessages";
-import { useGetConversationsQuery, useSendMessageMutation, useStartConversationMutation } from "@/Redux/api";
+import {
+  useGetConversationsQuery,
+  useGetSupportConversationsQuery,
+  useOpenSupportConversationMutation,
+  useSendMessageMutation,
+  useSendSupportMessageMutation,
+  useStartConversationMutation,
+} from "@/Redux/api";
 import { useProducts } from "@/context/ProductsContext";
 import { ConversationList } from "@/components/messages/ConversationList";
 import { ChatWindow } from "@/components/messages/ChatWindow";
@@ -24,15 +31,35 @@ function BuyerMessagesInner() {
   const conversationParam = searchParams.get("c");
   const productParam = searchParams.get("product");
   const orderParam = searchParams.get("order");
+  // "Send Payment Details" lands here with ?support=1&order=ORD-…: the chat with the won.lk admin team.
+  const supportParam = searchParams.get("support") === "1";
   const { products } = useProducts();
   // The listing / order the buyer came from ("Contact seller", "Message seller"): attached to their next message.
   const [contextDismissed, setContextDismissed] = useState(false);
-  const { data: conversations = [], isLoading } = useGetConversationsQuery("buyer", { pollingInterval: POLL_MS });
+  const { data: storeConversations = [], isLoading } = useGetConversationsQuery("buyer", { pollingInterval: POLL_MS });
+  const { data: supportConversations = [], isLoading: supportLoading } = useGetSupportConversationsQuery(undefined, { pollingInterval: POLL_MS });
   const [startConversation] = useStartConversationMutation();
+  const [openSupport] = useOpenSupportConversationMutation();
   const [sendMessage] = useSendMessageMutation();
+  const [sendSupportMessage] = useSendSupportMessageMutation();
+  const { username } = useAuth();
+  const requestedSupport = useRef(false);
+  // The support thread (if the buyer has one) is pinned above their store conversations.
+  const conversations = useMemo(() => [...supportConversations, ...storeConversations], [supportConversations, storeConversations]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const requestedStore = useRef<string | null>(null);
   const { markSeen } = useUnreadMessages();
+
+  // Arriving via "Send Payment Details": make sure the support thread exists and show it.
+  useEffect(() => {
+    if (!supportParam || supportLoading || requestedSupport.current) return;
+    requestedSupport.current = true;
+    if (supportConversations.length > 0) return; // already there: `active` below picks it
+    openSupport()
+      .unwrap()
+      .then((created) => setSelectedId(created.id))
+      .catch(() => {});
+  }, [supportParam, supportLoading, supportConversations, openSupport]);
 
   // Arriving via "Contact seller": create the conversation with that store if it doesn't exist yet.
   useEffect(() => {
@@ -48,13 +75,15 @@ function BuyerMessagesInner() {
   const active =
     conversations.find((c) => c.id === selectedId) ??
     conversations.find((c) => c.id === conversationParam) ??
+    (supportParam ? conversations.find((c) => c.support) : undefined) ??
     (storeParam ? conversations.find((c) => c.storeId === storeParam) : conversations[0]) ??
     null;
   const contextProduct = productParam ? products.find((p) => p.id === productParam) : undefined;
   const contextLabel = [contextProduct?.title ?? (productParam ? "this listing" : null), orderParam ? `Order ${orderParam}` : null]
     .filter(Boolean)
     .join(" · ");
-  const showContext = !contextDismissed && Boolean(contextLabel) && active?.storeId === storeParam;
+  const showContext =
+    !contextDismissed && Boolean(contextLabel) && (active?.support ? supportParam : Boolean(storeParam) && active?.storeId === storeParam);
   const activeId = active?.id;
   const latest = active?.messages.at(-1)?.timestamp;
 
@@ -62,7 +91,7 @@ function BuyerMessagesInner() {
     if (activeId && latest) markSeen(activeId, latest);
   }, [activeId, latest, markSeen]);
 
-  if (isLoading) return <PageLoader />;
+  if (isLoading || supportLoading) return <PageLoader />;
 
   return (
     <div className="container-page py-8">
@@ -71,7 +100,7 @@ function BuyerMessagesInner() {
         <ConversationList
           conversations={conversations.map((c) => ({
             id: c.id,
-            name: c.storeName,
+            name: c.support ? "Won.lk Support" : c.storeName,
             preview: lastPreview(c.messages.at(-1)) ?? "Start the conversation",
           }))}
           activeId={active?.id ?? null}
@@ -79,10 +108,21 @@ function BuyerMessagesInner() {
         />
         {active ? (
           <ChatWindow
-            title={active.storeName}
+            key={active.id}
+            title={active.support ? "Won.lk Support" : active.storeName}
+            subtitle={active.support ? "Send your payment receipt and transaction details to our team." : undefined}
             messages={active.messages}
             viewerRole="buyer"
             onSend={async ({ text, images }) => {
+              if (active.support) {
+                await sendSupportMessage({
+                  conversationId: active.id,
+                  text,
+                  images,
+                  ...(showContext ? { orderId: orderParam ?? undefined } : {}),
+                }).unwrap();
+                return;
+              }
               await sendMessage({
                 conversationId: active.id,
                 text,
@@ -92,7 +132,9 @@ function BuyerMessagesInner() {
             }}
             context={showContext ? { label: contextLabel } : undefined}
             onContextSent={() => setContextDismissed(true)}
-            emptyHint="Say hello to get the conversation started."
+            initialDraft={active.support && supportParam && orderParam ? `Hi, I'm ${username}. Payment details for order ${orderParam}: ` : ""}
+            inputPlaceholder={active.support ? "Write your payment details (reference number, date, amount)" : undefined}
+            emptyHint={active.support ? "Attach your payment receipt and send your transaction details here." : "Say hello to get the conversation started."}
           />
         ) : (
           <div className="flex h-[32rem] items-center justify-center text-sm text-[var(--color-muted)]">

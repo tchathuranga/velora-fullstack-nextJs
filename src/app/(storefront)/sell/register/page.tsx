@@ -103,7 +103,7 @@ export default function SellRegisterPage() {
           <div className="grid gap-5 sm:grid-cols-2">
             <div>
               <span className="mb-1.5 block text-sm font-medium text-slate-700">Cover photo</span>
-              <ImageDropzone label="Upload cover photo" className="aspect-video" onFileSelect={setCoverFile} />
+              <ImageDropzone label="Upload cover photo" aspectClassName="aspect-video" onFileSelect={setCoverFile} />
             </div>
             <div>
               <span className="mb-1.5 block text-sm font-medium text-slate-700">Profile photo</span>

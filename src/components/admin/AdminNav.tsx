@@ -11,6 +11,7 @@ const links = [
   { href: "/admin/sellers/payments", label: "Payments" },
   { href: "/admin/categories", label: "Categories" },
   { href: "/admin/banners", label: "Banners" },
+  { href: "/admin/messages", label: "Messages" },
 ];
 
 export function AdminNav() {

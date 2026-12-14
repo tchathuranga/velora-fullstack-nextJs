@@ -10,6 +10,12 @@ const imageUrl = z
   .max(500)
   .refine(isOwnCloudinaryUrl, "Images must be uploaded through the site.");
 
+/**
+ * Listing photos: any https URL here; the routes then require each one to be hosted in our Cloudinary account or to
+ * already belong to the listing being edited (see assertListingImages), so old photos never block an edit.
+ */
+const listingImageUrl = z.string().max(500).regex(/^https:\/\//, "Images must be uploaded through the site.");
+
 export const paymentMethodSchema = z.enum(["cod", "bank_transfer"]);
 
 export const registerSchema = z.object({
@@ -76,6 +82,8 @@ export const bannerUpdateSchema = z.object({
   title: text(150).optional(),
   subtitle: text(300).optional(),
   imageUrl: z.string().max(4_000_000).nullable().optional(),
+  /** The image phones show instead (null clears it, so phones fall back to `imageUrl`). */
+  mobileImageUrl: z.string().max(4_000_000).nullable().optional(),
 });
 export const bannerMoveSchema = z.object({ direction: z.enum(["up", "down"]) });
 
@@ -116,7 +124,7 @@ export const createProductSchema = z.object({
   returnsAccepted: z.literal(true, "Please accept the return policy to list your product."),
   paymentMethods: z.array(paymentMethodSchema).min(1, "Select at least one payment method."),
   location: required("Store location", 200),
-  images: z.array(imageUrl).max(13).default([]),
+  images: z.array(listingImageUrl).max(13).default([]),
   /** The original price, shown crossed out while the listing is on sale. */
   compareAtPrice: z.number().positive().max(100_000_000).nullish(),
   /** When the sale ends (ISO 8601). Leave empty for a sale with no end date. */
@@ -125,7 +133,7 @@ export const createProductSchema = z.object({
     .object({
       attributes: z.array(z.object({ name: text(60), options: z.array(text(60)).max(50) })).max(5),
       // Older listings stored a single URL per option; accept both and always keep a list.
-      images: z.record(z.string(), z.union([imageUrl, z.array(imageUrl).max(8)]).transform((v) => (Array.isArray(v) ? v : [v]))),
+      images: z.record(z.string(), z.union([listingImageUrl, z.array(listingImageUrl).max(8)]).transform((v) => (Array.isArray(v) ? v : [v]))),
       combinations: z
         .array(
           z.object({
@@ -133,19 +141,35 @@ export const createProductSchema = z.object({
             values: z.record(z.string(), z.string()),
             quantity: z.number().int().min(0),
             price: z.number().min(0),
+            /** This variation's original price while it is on sale (shown crossed out next to `price`). */
+            compareAtPrice: z.number().positive().max(100_000_000).nullish(),
           }),
         )
         .max(500),
     })
     .nullish(),
 }).superRefine((value, ctx) => {
-  if (value.compareAtPrice == null) return;
-  if (value.variations && value.variations.combinations.length > 0) {
-    ctx.addIssue({ code: "custom", path: ["compareAtPrice"], message: "Sale pricing isn't available for listings with variations yet." });
-  } else if (value.compareAtPrice <= value.price) {
-    ctx.addIssue({ code: "custom", path: ["compareAtPrice"], message: "The original price must be higher than the selling price." });
+  const combos = value.variations?.combinations ?? [];
+  let onSale = false;
+  if (combos.length > 0) {
+    combos.forEach((c, i) => {
+      if (c.compareAtPrice == null) return;
+      onSale = true;
+      if (c.compareAtPrice <= c.price) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["variations", "combinations", i, "compareAtPrice"],
+          message: "The original price must be higher than the selling price.",
+        });
+      }
+    });
+  } else if (value.compareAtPrice != null) {
+    onSale = true;
+    if (value.compareAtPrice <= value.price) {
+      ctx.addIssue({ code: "custom", path: ["compareAtPrice"], message: "The original price must be higher than the selling price." });
+    }
   }
-  if (value.saleEndsAt && new Date(value.saleEndsAt).getTime() <= Date.now()) {
+  if (onSale && value.saleEndsAt && new Date(value.saleEndsAt).getTime() <= Date.now()) {
     ctx.addIssue({ code: "custom", path: ["saleEndsAt"], message: "The sale end date must be in the future." });
   }
 });
@@ -181,7 +205,10 @@ export const feedbackSchema = z.object({
   comment: text(2000).default(""),
 });
 
-export const startConversationSchema = z.object({ storeId: z.string().uuid() });
+/** A buyer starts a chat with a store (`storeId`); a seller starts one with the buyer of an order (`orderId`). */
+export const startConversationSchema = z
+  .object({ storeId: z.string().uuid().optional(), orderId: z.string().max(40).optional() })
+  .refine((v) => Boolean(v.storeId) !== Boolean(v.orderId), { message: "Choose a store or an order to message about." });
 export const messageSchema = z
   .object({
     text: text(4000).default(""),

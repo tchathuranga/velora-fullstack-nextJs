@@ -61,6 +61,8 @@ export interface Subcategory {
   id: string;
   name: string;
   slug: string;
+  /** The permanent "Other" subcategory: it can't be renamed or removed. */
+  protected?: boolean;
 }
 
 export interface Category {
@@ -69,6 +71,8 @@ export interface Category {
   slug: string;
   /** Admin-uploaded photo; when absent the storefront uses a built-in themed photo. */
   imageUrl?: string;
+  /** The permanent "Other" category: it can't be renamed or removed. */
+  protected?: boolean;
   subcategories: Subcategory[];
 }
 
@@ -78,6 +82,8 @@ export interface Banner {
   subtitle: string;
   /** Admin-uploaded image data URL; falls back to a gradient placeholder when absent. */
   imageUrl?: string;
+  /** Image shown on phones instead of `imageUrl`; when absent phones use `imageUrl`. */
+  mobileImageUrl?: string;
 }
 
 export interface VariationAttribute {
@@ -90,6 +96,8 @@ export interface VariationCombination {
   values: Record<string, string>;
   quantity: number;
   price: number;
+  /** The variation's original price while it is on sale (shown crossed out next to `price`). */
+  compareAtPrice?: number;
 }
 
 export interface ProductVariations {
@@ -132,6 +140,8 @@ export interface Product {
   compareAtPrice?: number;
   /** When the sale ends (ISO); absent for a sale with no end date. */
   saleEndsAt?: string;
+  /** For listings with variations where only some variations are on sale: the biggest discount (%) among them. */
+  maxDiscountPercent?: number;
   /** When this listing last sold (ISO); absent if it has never sold. Drives "Today's deal". */
   lastSoldAt?: string;
   paymentMethods: PaymentMethod[];
@@ -239,7 +249,7 @@ export interface MessageContext {
 
 export interface Message extends MessageContext {
   id: string;
-  sender: "buyer" | "seller";
+  sender: "buyer" | "seller" | "admin";
   text: string;
   images: string[];
   timestamp: string;
@@ -247,7 +257,7 @@ export interface Message extends MessageContext {
 
 export interface AppNotification {
   id: string;
-  type: "message" | "order";
+  type: "message" | "order" | "return" | "refund" | "cancellation";
   title: string;
   body: string;
   link: string;
@@ -262,6 +272,8 @@ export interface Conversation {
   buyerName: string;
   storeId: string;
   storeName: string;
+  /** True for a buyer's thread with the won.lk admin team (no store; `storeName` is "Won.lk Support"). */
+  support?: boolean;
   messages: Message[];
 }
 

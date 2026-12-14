@@ -119,6 +119,7 @@ export function Header() {
           </IconLink>
 
           <Dropdown
+            panelClassName="max-sm:fixed max-sm:inset-x-3 max-sm:mt-0 max-sm:min-w-0"
             trigger={() => (
               <span className="relative flex h-9 w-9 items-center justify-center rounded-lg text-slate-600 hover:bg-slate-100">
                 <Bell size={20} />
@@ -132,7 +133,7 @@ export function Header() {
               ) : notifications.length === 0 ? (
                 <div className="px-4 py-3 text-sm text-slate-500">No notifications yet.</div>
               ) : (
-                <div className="w-72 max-w-[80vw]">
+                <div className="w-full sm:w-80">
                   {unreadCount > 0 && (
                     <button
                       type="button"
@@ -154,10 +155,10 @@ export function Header() {
                           className={clsx("block px-4 py-2 text-sm hover:bg-slate-50", !n.read && "bg-[var(--color-primary-light)]")}
                         >
                           <span className="flex items-baseline justify-between gap-2">
-                            <span className={clsx("truncate text-slate-800", n.read ? "font-medium" : "font-semibold")}>{n.title}</span>
+                            <span className={clsx("min-w-0 flex-1 text-slate-800", n.read ? "font-medium" : "font-semibold")}>{n.title}</span>
                             <span className="shrink-0 text-xs text-slate-400">{formatDate(n.createdAt)}</span>
                           </span>
-                          <span className="block truncate text-slate-500">{n.body}</span>
+                          {n.body && <span className="block truncate text-slate-500">{n.body}</span>}
                         </Link>
                       </li>
                     ))}

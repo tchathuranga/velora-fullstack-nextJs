@@ -54,8 +54,7 @@ export const POST = route(async (req, ctx: RouteContext<"/api/conversations/[id]
       ? {
           userId: conversation.owner_id,
           type: "message",
-          title: `New message from ${conversation.buyer_username}`,
-          body: preview,
+          title: "New message",
           link: `/seller/messages?c=${id}`,
         }
       : {

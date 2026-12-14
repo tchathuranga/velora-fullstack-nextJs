@@ -1,7 +1,7 @@
 import { getSession, requireSeller } from "@/server/auth";
 import { queryOne, withTransaction } from "@/server/db";
 import { forbidden, notFound, ok, parseBody, route } from "@/server/http";
-import { PRODUCT_COLUMNS, assertSubcategoryMatches, productValues, saveVariations } from "@/server/products";
+import { PRODUCT_COLUMNS, assertListingImages, assertSubcategoryMatches, existingListingImages, productValues, saveVariations } from "@/server/products";
 import { ProductRow, productSelect, toProduct } from "@/server/serializers";
 import { createProductSchema } from "@/server/validation";
 
@@ -37,6 +37,7 @@ export const PATCH = route(async (req, ctx: RouteContext<"/api/products/[slug]">
   const existing = await queryOne<{ id: string; store_id: string }>("SELECT id, store_id FROM products WHERE slug = $1", [slug]);
   if (!existing) throw notFound("Product not found.");
   if (existing.store_id !== session.storeId) throw forbidden("You can only edit your own listings.");
+  assertListingImages(input, await existingListingImages(existing.id));
 
   const sets = PRODUCT_COLUMNS.map((column, i) => `${column} = $${i + 2}`).join(", ");
   await withTransaction(async (client) => {

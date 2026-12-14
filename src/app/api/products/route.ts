@@ -3,7 +3,7 @@ import { NextResponse } from "next/server";
 import { requireSeller } from "@/server/auth";
 import { query, queryOne, withTransaction } from "@/server/db";
 import { badRequest, isUuid, ok, parseBody, route } from "@/server/http";
-import { PRODUCT_COLUMNS, assertSubcategoryMatches, productValues, saveVariations } from "@/server/products";
+import { PRODUCT_COLUMNS, assertListingImages, assertSubcategoryMatches, productValues, saveVariations } from "@/server/products";
 import { ON_SALE_SQL, ProductRow, productSelect, toProduct } from "@/server/serializers";
 import { createProductSchema, slugify } from "@/server/validation";
 
@@ -79,6 +79,7 @@ export const POST = route(async (req) => {
   const session = await requireSeller(req);
   const input = await parseBody(req, createProductSchema);
   await assertSubcategoryMatches(input);
+  assertListingImages(input);
 
   const slug = `${slugify(input.title, "product")}-${randomBytes(3).toString("hex")}`;
   const columns = ["slug", "store_id", ...PRODUCT_COLUMNS];

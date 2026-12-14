@@ -3,7 +3,7 @@ import { query } from "./db";
 
 interface NewNotification {
   userId: string;
-  type: "message" | "order";
+  type: "message" | "order" | "return" | "refund" | "cancellation";
   title: string;
   body?: string;
   link?: string;
@@ -28,4 +28,14 @@ export async function notify(n: NewNotification, client?: PoolClient) {
   }
 
   await exec("INSERT INTO notifications (user_id, type, title, body, link) VALUES ($1, $2, $3, $4, $5)", params);
+}
+
+const REQUEST_TITLES = { return: "Return request", refund: "Refund request", cancellation: "Cancellation request" } as const;
+
+/**
+ * Tells a seller a buyer opened a return, refund or cancellation request, as one short line that opens the request.
+ * Call it when such a request is created (the storefront has no request flow yet).
+ */
+export function notifySellerRequest(kind: keyof typeof REQUEST_TITLES, sellerUserId: string, link: string, client?: PoolClient) {
+  return notify({ userId: sellerUserId, type: kind, title: REQUEST_TITLES[kind], link }, client);
 }

@@ -54,6 +54,12 @@ export default function SellerOrderDetailPage() {
       <div>
         <h1 className="text-2xl font-bold text-slate-900">Order {order.id}</h1>
         <p className="text-sm text-[var(--color-muted)]">Placed {formatDate(order.createdAt)}</p>
+        <Link
+          href={`/seller/messages?order=${encodeURIComponent(order.id)}`}
+          className="mt-2 inline-block text-sm font-medium text-[var(--color-primary)] hover:underline"
+        >
+          Contact buyer
+        </Link>
       </div>
 
       <section className="card p-6">

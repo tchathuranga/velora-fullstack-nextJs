@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
-import { requireBuyer, requireSession } from "@/server/auth";
+import { requireSession } from "@/server/auth";
 import { query, queryOne } from "@/server/db";
-import { forbidden, notFound, ok, parseBody, route } from "@/server/http";
+import { badRequest, forbidden, notFound, ok, parseBody, route } from "@/server/http";
 import { CONVERSATION_SELECT, ConversationRow, toConversation } from "@/server/serializers";
 import { startConversationSchema } from "@/server/validation";
 
@@ -21,11 +21,35 @@ export const GET = route(async (req) => {
   return ok(rows.map(toConversation));
 });
 
-/** Finds or creates the buyer's conversation with a store. */
+/**
+ * Finds or creates a buyer <-> store conversation.
+ *  - A buyer passes `storeId` ("Contact seller").
+ *  - A seller passes `orderId` ("Contact buyer"): the conversation is with that order's buyer, and only for orders
+ *    that contain the seller's own items.
+ */
 export const POST = route(async (req) => {
-  const session = await requireBuyer(req);
-  const { storeId } = await parseBody(req, startConversationSchema);
+  const session = await requireSession(req);
+  const { storeId, orderId } = await parseBody(req, startConversationSchema);
 
+  if (orderId) {
+    if (session.role !== "seller" || !session.storeId) throw forbidden("Only approved sellers can contact the buyer of an order.");
+    const order = await queryOne<{ buyer_id: string | null }>(
+      `SELECT o.buyer_id FROM orders o
+        WHERE o.id = $1 AND EXISTS (SELECT 1 FROM order_items x WHERE x.order_id = o.id AND x.store_id = $2)`,
+      [orderId.toUpperCase(), session.storeId],
+    );
+    if (!order) throw notFound("Order not found for your store.");
+    if (!order.buyer_id) throw badRequest("This order's buyer no longer has an account to message.");
+    const created = await queryOne<{ id: string }>(
+      `INSERT INTO conversations (buyer_id, store_id) VALUES ($1, $2)
+       ON CONFLICT (buyer_id, store_id) DO UPDATE SET buyer_id = EXCLUDED.buyer_id RETURNING id`,
+      [order.buyer_id, session.storeId],
+    );
+    const conversation = await queryOne<ConversationRow>(`SELECT ${CONVERSATION_SELECT} WHERE c.id = $1`, [created!.id]);
+    return NextResponse.json(toConversation(conversation!), { status: 201 });
+  }
+
+  if (session.role === "admin") throw forbidden("Admin accounts can't use buyer features.");
   const store = await queryOne<{ owner_id: string }>("SELECT owner_id FROM stores WHERE id = $1 AND status = 'active'", [storeId]);
   if (!store) throw notFound("Store not found.");
   if (store.owner_id === session.userId) throw forbidden("You can't message your own store.");

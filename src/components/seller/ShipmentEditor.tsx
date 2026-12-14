@@ -50,7 +50,7 @@ export function ShipmentEditor({
               autoFocus
               value={courier}
               onChange={(e) => setCourier(e.target.value)}
-              placeholder="e.g. Farder"
+              placeholder="Enter Courier Name"
               className="input-base w-48"
             />
           </label>
@@ -60,7 +60,7 @@ export function ShipmentEditor({
               value={tracking}
               onChange={(e) => setTracking(e.target.value)}
               onKeyDown={(e) => e.key === "Enter" && (e.preventDefault(), save())}
-              placeholder="e.g. IND123456"
+              placeholder="Enter Tracking Number"
               className="input-base w-48"
             />
           </label>

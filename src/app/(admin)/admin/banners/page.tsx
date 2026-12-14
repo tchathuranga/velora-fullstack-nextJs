@@ -43,7 +43,7 @@ export default function AdminBannersPage() {
             <BannerDetailsPanel
               banner={activeBanner}
               onUpdate={(fields) => run(updateBanner(activeBanner.id, fields))}
-              onUpdateImage={(imageUrl) => run(updateBannerImage(activeBanner.id, imageUrl))}
+              onUpdateImage={(imageUrl, target) => run(updateBannerImage(activeBanner.id, imageUrl, target))}
               onDelete={() => {
                 run(deleteBanner(activeBanner.id));
                 setActiveId(null);

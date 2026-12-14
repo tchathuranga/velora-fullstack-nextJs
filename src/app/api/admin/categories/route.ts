@@ -12,7 +12,7 @@ export const POST = route(async (req) => {
   try {
     const created = await queryOne<{ id: string }>(
       `INSERT INTO categories (name, slug, position)
-       VALUES ($1, $2, COALESCE((SELECT max(position) + 1 FROM categories), 0)) RETURNING id`,
+       VALUES ($1, $2, COALESCE((SELECT max(position) + 1 FROM categories WHERE NOT is_protected), 0)) RETURNING id`,
       [name, slugify(name, "category")],
     );
     const row = await queryOne<CategoryRow>(`SELECT ${CATEGORY_SELECT} FROM categories c WHERE c.id = $1`, [created!.id]);

@@ -54,6 +54,11 @@ export function PurchaseHistoryItem({
           <button type="button" onClick={() => setFeedbackOpen(true)} className="link-blue font-medium">
             Leave feedback
           </button>
+          {order.paymentMethod === "bank_transfer" && (
+            <Link href={`/account/messages?support=1&order=${encodeURIComponent(order.id)}`} className="link-blue font-medium">
+              Send payment details
+            </Link>
+          )}
           <ContactSellerButton storeId={item.storeId} orderId={order.id} productId={item.productId || undefined} label="Message seller" />
         </div>
       </div>

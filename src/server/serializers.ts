@@ -106,12 +106,13 @@ export interface CategoryRow {
   name: string;
   slug: string;
   image_url: string | null;
-  subcategories: { id: string; name: string; slug: string }[];
+  is_protected: boolean;
+  subcategories: { id: string; name: string; slug: string; protected?: boolean }[];
 }
 
 export const CATEGORY_SELECT = `
-  c.id, c.name, c.slug, c.image_url,
-  COALESCE((SELECT json_agg(json_build_object('id', sc.id, 'name', sc.name, 'slug', sc.slug) ORDER BY sc.position, sc.name)
+  c.id, c.name, c.slug, c.image_url, c.is_protected,
+  COALESCE((SELECT json_agg(json_build_object('id', sc.id, 'name', sc.name, 'slug', sc.slug, 'protected', sc.is_protected) ORDER BY sc.position, sc.name)
               FROM subcategories sc WHERE sc.category_id = c.id), '[]'::json) AS subcategories`;
 
 export const toCategory = (row: CategoryRow): Category => ({
@@ -119,7 +120,8 @@ export const toCategory = (row: CategoryRow): Category => ({
   name: row.name,
   slug: row.slug,
   ...(row.image_url ? { imageUrl: row.image_url } : {}),
-  subcategories: row.subcategories,
+  ...(row.is_protected ? { protected: true } : {}),
+  subcategories: row.subcategories.map((s) => (s.protected ? s : { id: s.id, name: s.name, slug: s.slug })),
 });
 
 export interface BannerRow {
@@ -127,13 +129,17 @@ export interface BannerRow {
   title: string;
   subtitle: string;
   image_url: string | null;
+  mobile_image_url: string | null;
 }
+
+export const BANNER_COLUMNS = "id, title, subtitle, image_url, mobile_image_url";
 
 export const toBanner = (row: BannerRow): Banner => ({
   id: row.id,
   title: row.title,
   subtitle: row.subtitle,
   ...(row.image_url ? { imageUrl: row.image_url } : {}),
+  ...(row.mobile_image_url ? { mobileImageUrl: row.mobile_image_url } : {}),
 });
 
 // ───────────────────────── Products ─────────────────────────
@@ -227,7 +233,12 @@ export function toProduct(row: ProductRow): Product {
   if (Date.now() - created.getTime() < NEW_WINDOW_MS) tags.add("new");
   // "Trending" means it sold within the last 30 days, which the stored last_sold_at answers directly.
   if (row.last_sold_at && Date.now() - new Date(row.last_sold_at).getTime() < NEW_WINDOW_MS) tags.add("trending");
-  if (row.on_sale) tags.add("sale"); // priced sales count alongside the curated "sale" tag
+  // Variations are discounted one by one, so a listing can be on sale even when its cheapest variation is not.
+  const discounts = (row.variations?.combinations ?? [])
+    .filter((c) => c.compareAtPrice && c.compareAtPrice > c.price)
+    .map((c) => Math.round((1 - c.price / c.compareAtPrice!) * 100));
+  const maxDiscountPercent = discounts.length > 0 ? Math.max(...discounts) : 0;
+  if (row.on_sale || maxDiscountPercent > 0) tags.add("sale"); // priced sales count alongside the curated "sale" tag
 
   return {
     id: row.id,
@@ -265,6 +276,7 @@ export function toProduct(row: ProductRow): Product {
     ...(row.on_sale
       ? { compareAtPrice: Number(row.compare_at_price), ...(row.sale_ends_at ? { saleEndsAt: iso(row.sale_ends_at) } : {}) }
       : {}),
+    ...(!row.on_sale && maxDiscountPercent > 0 ? { maxDiscountPercent } : {}),
     ...(row.last_sold_at ? { lastSoldAt: iso(row.last_sold_at) } : {}),
     variations: row.variations
       ? {
@@ -424,9 +436,7 @@ export interface ConversationRow {
   messages: Message[];
 }
 
-export const CONVERSATION_SELECT = `
-  c.id, c.buyer_id, u.username AS buyer_name, c.store_id, s.store_name,
-  COALESCE((SELECT jsonb_agg(
+const MESSAGES_JSON = `COALESCE((SELECT jsonb_agg(
                      jsonb_build_object('id', m.id, 'sender', m.sender, 'text', m.text, 'images', m.images, 'timestamp', m.created_at)
                      || CASE WHEN mp.id IS NULL THEN '{}'::jsonb ELSE jsonb_build_object('product', jsonb_build_object(
                           'id', mp.id, 'slug', mp.slug, 'title', mp.title,
@@ -434,10 +444,23 @@ export const CONVERSATION_SELECT = `
                      || CASE WHEN m.order_id IS NULL THEN '{}'::jsonb ELSE jsonb_build_object('order', jsonb_build_object('id', m.order_id)) END
                    ORDER BY m.created_at)
               FROM messages m LEFT JOIN products mp ON mp.id = m.product_id
-             WHERE m.conversation_id = c.id), '[]'::jsonb) AS messages
+             WHERE m.conversation_id = c.id), '[]'::jsonb) AS messages`;
+
+export const CONVERSATION_SELECT = `
+  c.id, c.buyer_id, u.username AS buyer_name, c.store_id, s.store_name,
+  ${MESSAGES_JSON}
   FROM conversations c
   JOIN users u ON u.id = c.buyer_id
   JOIN stores s ON s.id = c.store_id`;
+
+/** The buyer <-> admin team threads (store_id IS NULL); same shape as a store conversation. */
+export const SUPPORT_SELECT = `
+  c.id, c.buyer_id, u.username AS buyer_name, '' AS store_id, 'Won.lk Support' AS store_name,
+  ${MESSAGES_JSON}
+  FROM conversations c
+  JOIN users u ON u.id = c.buyer_id`;
+
+export const toSupportConversation = (row: ConversationRow): Conversation => ({ ...toConversation(row), storeId: "", support: true });
 
 export const toConversation = (row: ConversationRow): Conversation => ({
   id: row.id,

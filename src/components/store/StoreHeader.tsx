@@ -4,6 +4,7 @@ import { useState } from "react";
 import { Store as StoreIcon } from "lucide-react";
 import { Store } from "@/types";
 import { ContactSellerButton } from "@/components/store/ContactSellerButton";
+import { CoverImage } from "@/components/ui/CoverImage";
 import { ImageUploadButton } from "@/components/ui/ImageUploadButton";
 import { useAuth } from "@/context/AuthContext";
 import { useUpdateStoreImagesMutation } from "@/Redux/api";
@@ -17,15 +18,15 @@ export function StoreHeader({ store }: { store: Store }) {
   return (
     <div className="card overflow-hidden">
       <div
-        className={`relative flex h-32 items-center justify-center bg-gradient-to-br bg-cover bg-center sm:h-48 ${store.coverColor}`}
-        style={store.coverImage ? { backgroundImage: `url(${store.coverImage})` } : undefined}
+        className={`relative flex h-32 items-center justify-center overflow-hidden bg-gradient-to-br sm:h-48 ${store.coverColor}`}
       >
+        {store.coverImage && <CoverImage src={store.coverImage} alt={store.storeName} />}
         {!store.coverImage && <span className="text-lg font-semibold text-white/90 sm:text-xl">{store.storeName}</span>}
         {isOwner && (
           <ImageUploadButton
             kind="store-cover"
             label={store.coverImage ? "Change cover photo" : "Add cover photo"}
-            className="absolute right-3 top-3"
+            className="absolute right-3 top-3 z-10"
             onError={setImageError}
             onUploaded={(url) => updateStoreImages({ coverImage: url }).unwrap()}
           />

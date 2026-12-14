@@ -16,7 +16,8 @@ interface BannersContextValue {
   /** Mutations are admin-only and reject with the API error. */
   addBanner: (title: string) => Promise<void>;
   updateBanner: (id: string, fields: { title?: string; subtitle?: string }) => Promise<void>;
-  updateBannerImage: (id: string, imageUrl: string | undefined) => Promise<void>;
+  /** `target` picks the desktop image (default) or the separate phone image. */
+  updateBannerImage: (id: string, imageUrl: string | undefined, target?: "desktop" | "mobile") => Promise<void>;
   deleteBanner: (id: string) => Promise<void>;
   moveBanner: (id: string, direction: "up" | "down") => Promise<void>;
 }
@@ -37,7 +38,8 @@ export function BannersProvider({ children }: { children: React.ReactNode }) {
       loading: isLoading,
       addBanner: async (title) => void (await addBanner({ title }).unwrap()),
       updateBanner: async (id, fields) => void (await updateBanner({ id, ...fields }).unwrap()),
-      updateBannerImage: async (id, imageUrl) => void (await updateBanner({ id, imageUrl: imageUrl ?? null }).unwrap()),
+      updateBannerImage: async (id, imageUrl, target = "desktop") =>
+        void (await updateBanner(target === "mobile" ? { id, mobileImageUrl: imageUrl ?? null } : { id, imageUrl: imageUrl ?? null }).unwrap()),
       deleteBanner: async (id) => void (await deleteBanner(id).unwrap()),
       moveBanner: async (id, direction) => void (await moveBanner({ id, direction }).unwrap()),
     }),

@@ -267,7 +267,7 @@ export const api = createApi({
       query: (body) => ({ url: "/admin/banners", method: "POST", body }),
       invalidatesTags: ["Banners"],
     }),
-    updateBanner: build.mutation<Banner, { id: string; title?: string; subtitle?: string; imageUrl?: string | null }>({
+    updateBanner: build.mutation<Banner, { id: string; title?: string; subtitle?: string; imageUrl?: string | null; mobileImageUrl?: string | null }>({
       query: ({ id, ...body }) => ({ url: `/admin/banners/${id}`, method: "PATCH", body }),
       invalidatesTags: ["Banners"],
     }),
@@ -363,8 +363,21 @@ export const api = createApi({
       query: (as) => (as === "seller" ? "/conversations?as=seller" : "/conversations"),
       providesTags: ["Conversations"],
     }),
-    startConversation: build.mutation<Conversation, { storeId: string }>({
+    startConversation: build.mutation<Conversation, { storeId: string } | { orderId: string }>({
       query: (body) => ({ url: "/conversations", method: "POST", body }),
+      invalidatesTags: ["Conversations"],
+    }),
+    // The won.lk admin message center: a buyer's support thread (admins see every buyer's).
+    getSupportConversations: build.query<Conversation[], void>({
+      query: () => "/support/conversations",
+      providesTags: ["Conversations"],
+    }),
+    openSupportConversation: build.mutation<Conversation, void>({
+      query: () => ({ url: "/support/conversations", method: "POST" }),
+      invalidatesTags: ["Conversations"],
+    }),
+    sendSupportMessage: build.mutation<Message, { conversationId: string; text: string; images?: string[]; orderId?: string }>({
+      query: ({ conversationId, ...body }) => ({ url: `/support/conversations/${conversationId}/messages`, method: "POST", body }),
       invalidatesTags: ["Conversations"],
     }),
     sendMessage: build.mutation<
@@ -482,6 +495,9 @@ export const {
   useUpdateProfileImagesMutation,
   useUpdateStoreImagesMutation,
   useStartConversationMutation,
+  useGetSupportConversationsQuery,
+  useOpenSupportConversationMutation,
+  useSendSupportMessageMutation,
   useSendMessageMutation,
   useGetWishlistQuery,
   useToggleWishlistItemMutation,

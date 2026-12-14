@@ -1,9 +1,12 @@
+import { useState } from "react";
 import Link from "next/link";
 import clsx from "clsx";
 import { Package } from "lucide-react";
 import { Message } from "@/types";
+import { OrderDetailsModal } from "@/components/messages/OrderDetailsModal";
 
-export function MessageBubble({ message, own, viewerRole }: { message: Message; own: boolean; viewerRole: "buyer" | "seller" }) {
+export function MessageBubble({ message, own, viewerRole }: { message: Message; own: boolean; viewerRole: "buyer" | "seller" | "admin" }) {
+  const [orderOpen, setOrderOpen] = useState(false);
   const time = new Date(message.timestamp).toLocaleTimeString("en-US", {
     hour: "numeric",
     minute: "2-digit",
@@ -35,12 +38,20 @@ export function MessageBubble({ message, own, viewerRole }: { message: Message; 
               </Link>
             )}
             {order && (
-              <Link
-                href={viewerRole === "seller" ? `/seller/orders/${order.id}` : "/account"}
-                className="block rounded-lg bg-white px-2 py-1.5 text-xs font-medium text-slate-800 shadow-sm hover:bg-slate-50"
-              >
-                <span className="text-[10px] uppercase tracking-wide text-slate-400">Order</span> {order.id}
-              </Link>
+              <div className="flex items-center justify-between gap-3 rounded-lg bg-white px-2 py-1.5 text-xs font-medium text-slate-800 shadow-sm">
+                <span>
+                  <span className="text-[10px] uppercase tracking-wide text-slate-400">Order</span> {order.id}
+                </span>
+                {viewerRole === "seller" ? (
+                  <Link href={`/seller/orders/${order.id}`} className="font-semibold text-[var(--color-primary)] hover:underline">
+                    See order details
+                  </Link>
+                ) : (
+                  <button type="button" onClick={() => setOrderOpen(true)} className="font-semibold text-[var(--color-primary)] hover:underline">
+                    See order details
+                  </button>
+                )}
+              </div>
             )}
           </div>
         )}
@@ -59,6 +70,7 @@ export function MessageBubble({ message, own, viewerRole }: { message: Message; 
         {message.text && <p className="whitespace-pre-wrap break-words">{message.text}</p>}
         <p className={clsx("mt-1 text-[10px]", own ? "text-white/70" : "text-slate-400")}>{time}</p>
       </div>
+      {order && orderOpen && <OrderDetailsModal orderId={order.id} onClose={() => setOrderOpen(false)} />}
     </div>
   );
 }

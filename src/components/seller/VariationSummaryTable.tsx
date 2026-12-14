@@ -3,6 +3,7 @@ import { formatCurrency } from "@/lib/utils";
 
 export function VariationSummaryTable({ variations }: { variations: ProductVariations }) {
   const columns = variations.attributes.map((a) => a.name);
+  const hasSale = variations.combinations.some((c) => c.compareAtPrice);
 
   return (
     <div className="overflow-x-auto rounded-lg border border-[var(--color-border)]">
@@ -16,6 +17,7 @@ export function VariationSummaryTable({ variations }: { variations: ProductVaria
             ))}
             <th className="px-4 py-2">Quantity</th>
             <th className="px-4 py-2">Price</th>
+            {hasSale && <th className="px-4 py-2">Original price</th>}
           </tr>
         </thead>
         <tbody className="divide-y divide-[var(--color-border)]">
@@ -28,6 +30,9 @@ export function VariationSummaryTable({ variations }: { variations: ProductVaria
               ))}
               <td className="px-4 py-2 text-slate-700">{combo.quantity}</td>
               <td className="px-4 py-2 text-slate-700">{formatCurrency(combo.price)}</td>
+              {hasSale && (
+                <td className="px-4 py-2 text-slate-700">{combo.compareAtPrice ? formatCurrency(combo.compareAtPrice) : "—"}</td>
+              )}
             </tr>
           ))}
         </tbody>

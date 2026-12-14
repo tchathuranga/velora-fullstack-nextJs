@@ -3,6 +3,7 @@
 import { useState } from "react";
 import Link from "next/link";
 import { skipToken } from "@reduxjs/toolkit/query";
+import { CoverImage } from "@/components/ui/CoverImage";
 import { ImageUploadButton } from "@/components/ui/ImageUploadButton";
 import { User, LogIn, Store } from "lucide-react";
 import { useAuth } from "@/context/AuthContext";
@@ -52,14 +53,12 @@ export default function AccountPage() {
   return (
     <div className="container-page py-8">
       <div className="card overflow-hidden">
-        <div
-          className="relative h-28 bg-gradient-to-br from-indigo-500 to-violet-600 bg-cover bg-center sm:h-36"
-          style={coverUrl ? { backgroundImage: `url(${coverUrl})` } : undefined}
-        >
+        <div className="relative h-28 overflow-hidden bg-gradient-to-br from-indigo-500 to-violet-600 sm:h-36">
+          {coverUrl && <CoverImage src={coverUrl} />}
           <ImageUploadButton
             kind="cover"
             label={coverUrl ? "Change cover photo" : "Add cover photo"}
-            className="absolute right-3 top-3"
+            className="absolute right-3 top-3 z-10"
             onError={setImageError}
             onUploaded={(url) => updateProfileImages({ coverUrl: url }).unwrap()}
           />

@@ -42,13 +42,15 @@ export default function ProductPreviewPage() {
   const related = getRelatedProducts(products, product);
   const isOwner = role === "seller" && !!store && storeSlug === store.slug;
 
-  // The shopper's choice, else the first variation that is in stock (or just the first one when all are sold out).
+  // Only what the shopper has chosen: nothing is pre-selected.
   const combinations = product.variations?.combinations ?? [];
-  const combination: VariationCombination | null =
-    combinations.find((c) => c.id === pickedVariation) ?? combinations.find((c) => c.quantity > 0) ?? combinations[0] ?? null;
-  const variationImages = combination
+  const combination: VariationCombination | null = combinations.find((c) => c.id === pickedVariation) ?? null;
+  // Every variation photo stays in the gallery after the main photos; choosing a variation jumps to its first photo.
+  const allVariationImages = [...new Set(Object.values(product.variations?.images ?? {}).flat())];
+  const chosenImages = combination
     ? [...new Set(Object.values(combination.values).flatMap((option) => product.variations?.images[option] ?? []))]
     : [];
+  const focusImage = pickedVariation ? chosenImages[0] : undefined;
 
   const specs = [
     product.brand && { label: "Brand", value: product.brand },
@@ -70,10 +72,11 @@ export default function ProductPreviewPage() {
           count={product.galleryCount}
           title={product.title}
           images={product.images}
-          variationImages={variationImages}
+          variationImages={allVariationImages}
+          focusImage={focusImage}
         />
 
-        <div>
+        <div className="min-w-0">
           {category && (
             <p className="mb-1.5 text-xs font-medium text-[var(--color-muted)]">
               <Link href={`/category/${category.slug}`} className="hover:text-[var(--color-primary)] hover:underline">
@@ -140,10 +143,11 @@ export default function ProductPreviewPage() {
         </dl>
       </section>
 
-      <section className="mt-8 card p-6">
+      <section className="mt-8 card min-w-0 overflow-hidden p-6">
         <h2 className="section-title mb-4">Description</h2>
+        {/* Descriptions can be pasted from elsewhere (code blocks, long lines, wide tables): keep them wrapped, readable and inside the card. */}
         <div
-          className="max-w-none text-sm leading-relaxed text-slate-600 [&_blockquote]:border-l-2 [&_blockquote]:border-[var(--color-border)] [&_blockquote]:pl-3 [&_blockquote]:italic [&_h2]:text-base [&_h2]:font-semibold [&_h2]:text-slate-800 [&_img]:my-3 [&_img]:h-auto [&_img]:max-w-full [&_img]:rounded-lg [&_ol]:list-decimal [&_ol]:pl-5 [&_p]:my-2 [&_ul]:list-disc [&_ul]:pl-5"
+          className="description-html max-w-none text-sm leading-relaxed text-slate-600 [overflow-wrap:anywhere] [&_blockquote]:border-l-2 [&_blockquote]:border-[var(--color-border)] [&_blockquote]:pl-3 [&_blockquote]:italic [&_h2]:text-base [&_h2]:font-semibold [&_h2]:text-slate-800 [&_img]:my-3 [&_img]:h-auto [&_img]:max-w-full [&_img]:rounded-lg [&_ol]:list-decimal [&_ol]:pl-5 [&_p]:my-2 [&_ul]:list-disc [&_ul]:pl-5"
           dangerouslySetInnerHTML={{ __html: product.description }}
         />
       </section>

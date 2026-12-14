@@ -42,7 +42,7 @@ export default function SellerOrdersPage() {
               </p>
 
               <ul className="mt-3 divide-y divide-[var(--color-border)]">
-                {order.items.map((item) => {
+                {order.items.map((item, index) => {
                   const product = products.find((p) => p.id === item.productId);
                   return (
                     <li key={item.id} className="flex flex-col gap-3 py-3 sm:flex-row sm:items-start sm:justify-between">
@@ -69,12 +69,23 @@ export default function SellerOrdersPage() {
                           </div>
                         </div>
                       </div>
-                      <ShipmentEditor
-                        orderId={order.id}
-                        itemId={item.id}
-                        trackingNumber={item.trackingNumber}
-                        courierName={item.courierName}
-                      />
+                      <div className="flex flex-col items-start gap-2 sm:items-end">
+                        <ShipmentEditor
+                          orderId={order.id}
+                          itemId={item.id}
+                          trackingNumber={item.trackingNumber}
+                          courierName={item.courierName}
+                        />
+                        {/* One per order: opens the chat with this order's buyer, with the order attached. */}
+                        {index === 0 && (
+                          <Link
+                            href={`/seller/messages?order=${encodeURIComponent(order.id)}`}
+                            className="text-sm font-medium text-[var(--color-primary)] hover:underline"
+                          >
+                            Contact buyer
+                          </Link>
+                        )}
+                      </div>
                     </li>
                   );
                 })}

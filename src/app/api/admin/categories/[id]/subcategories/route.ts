@@ -13,7 +13,7 @@ export const POST = route(async (req, ctx: RouteContext<"/api/admin/categories/[
   try {
     const row = await queryOne<{ id: string; name: string; slug: string }>(
       `INSERT INTO subcategories (category_id, name, slug, position)
-       VALUES ($1, $2, $3, COALESCE((SELECT max(position) + 1 FROM subcategories WHERE category_id = $1), 0))
+       VALUES ($1, $2, $3, COALESCE((SELECT max(position) + 1 FROM subcategories WHERE category_id = $1 AND NOT is_protected), 0))
        RETURNING id, name, slug`,
       [id, name, slugify(name, "subcategory")],
     );

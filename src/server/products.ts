@@ -3,6 +3,7 @@ import { z } from "zod";
 import { queryOne } from "./db";
 import { parseDayRange } from "@/lib/shipping";
 import { badRequest } from "./http";
+import { isOwnCloudinaryUrl } from "./cloudinary";
 import { createProductSchema } from "./validation";
 
 export type ProductInput = z.infer<typeof createProductSchema>;
@@ -49,7 +50,9 @@ export function productValues(input: ProductInput): unknown[] {
   // The schema guarantees a number of days in both; the database stores them as whole numbers.
   const handling = parseDayRange(input.handlingTime) ?? { min: 0, max: 0 };
   const delivery = parseDayRange(input.deliveryTime) ?? { min: 0, max: 0 };
-  const onSale = input.compareAtPrice != null && !hasVariations;
+  // Without variations the listing carries its own sale price. With variations each variant has one (the database keeps
+  // the listing's headline original price in step with the cheapest variant) and only the end date is shared.
+  const onSale = hasVariations ? combos.some((c) => c.compareAtPrice != null) : input.compareAtPrice != null;
 
   return [
     input.categoryId ?? null,
@@ -75,7 +78,7 @@ export function productValues(input: ProductInput): unknown[] {
     input.paymentMethods,
     input.location,
     JSON.stringify(input.images),
-    onSale ? input.compareAtPrice : null,
+    onSale && !hasVariations ? input.compareAtPrice : null,
     onSale ? (input.saleEndsAt ?? null) : null,
   ];
 }
@@ -88,6 +91,29 @@ export function productValues(input: ProductInput): unknown[] {
 export async function saveVariations(client: PoolClient, productId: string, variations: ProductInput["variations"]) {
   const has = Boolean(variations && variations.combinations.length > 0);
   await client.query("SELECT replace_product_variations($1, $2::jsonb)", [productId, has ? JSON.stringify(variations) : null]);
+}
+
+/**
+ * Every photo must be hosted in our Cloudinary account, except photos the listing already has (`existing`), so a listing
+ * whose older photos live elsewhere can still be edited without re-uploading them.
+ */
+export function assertListingImages(input: ProductInput, existing: Iterable<string> = []) {
+  const known = new Set(existing);
+  const urls = [...input.images, ...Object.values(input.variations?.images ?? {}).flat()];
+  if (urls.some((url) => !known.has(url) && !isOwnCloudinaryUrl(url))) throw badRequest("Images must be uploaded through the site.");
+}
+
+/** The photos a listing already has: its gallery plus every variation photo. */
+export async function existingListingImages(productId: string): Promise<string[]> {
+  const row = await queryOne<{ urls: string[] }>(
+    `SELECT ARRAY(SELECT jsonb_array_elements_text(p.images)
+                  UNION SELECT i.url FROM product_variation_option_images i
+                          JOIN product_variation_options o ON o.id = i.option_id
+                          JOIN product_variation_attributes a ON a.id = o.attribute_id AND a.product_id = p.id) AS urls
+       FROM products p WHERE p.id = $1`,
+    [productId],
+  );
+  return row?.urls ?? [];
 }
 
 export async function assertSubcategoryMatches(input: ProductInput) {

@@ -64,6 +64,19 @@ export function VariationImageBuilder({
     setCombinations((prev) => prev.map((c) => (c.id === id ? { ...c, [field]: value } : c)));
   };
 
+  /** Sets (or clears, when the box is emptied) the variation's original price for a sale. */
+  const updateOriginalPrice = (id: string, raw: string) => {
+    const value = Number(raw);
+    setCombinations((prev) =>
+      prev.map((c) => {
+        if (c.id !== id) return c;
+        const { compareAtPrice: _removed, ...rest } = c;
+        void _removed;
+        return raw !== "" && value > 0 ? { ...rest, compareAtPrice: value } : rest;
+      }),
+    );
+  };
+
   const addOptionImages = async (option: string, files: File[]) => {
     setError("");
     const room = MAX_IMAGES_PER_OPTION - (images[option]?.length ?? 0);
@@ -153,6 +166,7 @@ export function VariationImageBuilder({
               ))}
               <th className="px-4 py-2">Quantity</th>
               <th className="px-4 py-2">Price</th>
+              <th className="px-4 py-2">Original price <span className="normal-case">(optional)</span></th>
             </tr>
           </thead>
           <tbody className="divide-y divide-[var(--color-border)]">
@@ -182,11 +196,25 @@ export function VariationImageBuilder({
                     className="w-28"
                   />
                 </td>
+                <td className="px-4 py-2">
+                  <Input
+                    type="number"
+                    min={0}
+                    step="any"
+                    placeholder="No sale"
+                    value={combo.compareAtPrice ?? ""}
+                    onChange={(e) => updateOriginalPrice(combo.id, e.target.value)}
+                    className="w-28"
+                  />
+                </td>
               </tr>
             ))}
           </tbody>
         </table>
       </div>
+      <p className="mt-2 text-xs text-[var(--color-muted)]">
+        To run a sale on a variation, put the price before your discount in &quot;Original price&quot;. It is shown crossed out next to that variation&apos;s price. Set the sale end date on the listing form.
+      </p>
 
       <div className="mt-8 flex justify-end gap-3">
         <Button type="button" variant="outline" disabled={busy} onClick={() => onBack(images, combinations)}>

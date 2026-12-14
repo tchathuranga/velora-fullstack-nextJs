@@ -147,7 +147,7 @@ function Toolbar({ editor, onUploadImage }: { editor: Editor; onUploadImage?: (f
 export function RichTextEditor({ label, hint, error, required, placeholder, value, onChange, onUploadImage, className }: RichTextEditorProps) {
   const editor = useEditor({
     immediatelyRender: false,
-    extensions: [StarterKit, Image.configure({ allowBase64: false }), Placeholder.configure({ placeholder })],
+    extensions: [StarterKit.configure({ codeBlock: false, code: false }), Image.configure({ allowBase64: false }), Placeholder.configure({ placeholder })],
     content: value,
     editorProps: {
       attributes: {

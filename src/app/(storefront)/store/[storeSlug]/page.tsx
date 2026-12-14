@@ -72,12 +72,8 @@ export default function StoreOverviewPage() {
         </div>
       )}
 
-      <StoreStats
-        stats={store.stats}
-        selected={tab}
-        onSelect={isOwner ? setTab : undefined}
-        ordersHref={isOwner ? "/seller/orders" : undefined}
-      />
+      {/* The store's numbers (listings, orders, order amount) are for the seller only. */}
+      {isOwner && <StoreStats stats={store.stats} selected={tab} onSelect={setTab} ordersHref="/seller/orders" />}
 
       <section>
         <div className="mb-4 flex items-center justify-between gap-3">
@@ -95,7 +91,7 @@ export default function StoreOverviewPage() {
             You have no ended listings. Open a product and choose &quot;End Listing&quot; to move it here.
           </p>
         ) : (
-          <ProductGrid products={storeProducts} />
+          <ProductGrid products={storeProducts} editable={isOwner} />
         )}
       </section>
     </div>

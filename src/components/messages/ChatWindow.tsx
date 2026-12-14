@@ -31,19 +31,24 @@ export function ChatWindow({
   emptyHint,
   context,
   onContextSent,
+  initialDraft = "",
+  inputPlaceholder,
 }: {
   title: string;
   subtitle?: string;
   messages: Message[];
-  viewerRole: "buyer" | "seller";
+  viewerRole: "buyer" | "seller" | "admin";
   /** May reject (the draft is kept and the error shown). */
   onSend: (message: OutgoingMessage) => void | Promise<void>;
   emptyHint?: string;
   /** A listing or order this message is about; shown above the input and attached to the next message. */
   context?: { label: string };
   onContextSent?: () => void;
+  /** Text the message box starts with (e.g. the buyer's username and order id for a payment message). */
+  initialDraft?: string;
+  inputPlaceholder?: string;
 }) {
-  const [draft, setDraft] = useState("");
+  const [draft, setDraft] = useState(initialDraft);
   const [attachments, setAttachments] = useState<Attachment[]>([]);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState("");
@@ -166,7 +171,7 @@ export function ChatWindow({
         <input
           value={draft}
           onChange={(e) => setDraft(e.target.value)}
-          placeholder={viewerRole === "buyer" ? "Message seller (Write a message)" : "Reply to buyer (Write a message)"}
+          placeholder={inputPlaceholder ?? (viewerRole === "buyer" ? "Message seller (Write a message)" : "Reply to buyer (Write a message)")}
           className="input-base"
         />
         <Button type="submit" size="md" aria-label="Send" disabled={sending}>

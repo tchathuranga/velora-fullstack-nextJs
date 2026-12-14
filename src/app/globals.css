@@ -87,3 +87,24 @@ body {
   pointer-events: none;
   color: var(--color-muted-foreground);
 }
+
+/* Seller-written product descriptions: pasted code blocks and long lines must wrap like normal text, never widen the page. */
+.description-html pre,
+.description-html code {
+  font-family: inherit;
+  font-size: inherit;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  background: transparent;
+  padding: 0;
+  margin: 0.5rem 0;
+  max-width: 100%;
+}
+.description-html table {
+  display: block;
+  max-width: 100%;
+  overflow-x: auto;
+}
+.description-html * {
+  max-width: 100%;
+}
