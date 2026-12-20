@@ -21,7 +21,7 @@ export const POST = route(async (req, ctx: RouteContext<"/api/conversations/[id]
   }>(
     `SELECT c.buyer_id, c.store_id, s.owner_id, u.username AS buyer_username, s.store_name
        FROM conversations c JOIN stores s ON s.id = c.store_id JOIN users u ON u.id = c.buyer_id
-      WHERE c.id = $1`,
+      WHERE c.id = $1 AND c.kind = 'store'`,
     [id],
   );
   if (!conversation) throw notFound("Conversation not found.");

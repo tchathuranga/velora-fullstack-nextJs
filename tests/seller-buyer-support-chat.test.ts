@@ -52,10 +52,10 @@ describe("seller contacts the buyer of an order", () => {
     expect((await call(startConversation, "/api/conversations", { method: "POST", cookie: buyer.cookie, body: { orderId } })).status).toBe(403);
   });
 
-  it("keeps seller notifications to one short line", async () => {
+  it("keeps seller notifications to one short line (a bank-transfer sale waits for the payment)", async () => {
     const bell = await call(listNotifications, "/api/notifications", { cookie: seller.cookie });
     const titles = bell.json.notifications.map((n: { title: string }) => n.title);
-    expect(titles).toContain("New order");
+    expect(titles).toContain("New sale - awaiting payment");
   });
 });
 
@@ -74,7 +74,9 @@ describe("bank transfer: buyer sends payment details to the admin message center
 
     const adminView = await call(supportThreads, "/api/support/conversations", { cookie: admin.cookie });
     const thread = adminView.json.find((c: { id: string }) => c.id === id);
-    expect(thread.messages[0]).toMatchObject({ sender: "buyer", order: { id: orderId } });
+    // won.lk's automatic "please pay within 2 days" message comes first, then the buyer's.
+    expect(thread.messages[0]).toMatchObject({ sender: "admin", order: { id: orderId } });
+    expect(thread.messages.find((m: { sender: string }) => m.sender === "buyer")).toMatchObject({ order: { id: orderId } });
 
     expect((await post(admin.cookie, { text: "Payment received, thank you" })).status).toBe(201);
     const buyerBell = await call(listNotifications, "/api/notifications", { cookie: buyer.cookie });

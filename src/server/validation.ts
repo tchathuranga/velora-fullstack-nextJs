@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { parseDayRange } from "@/lib/shipping";
+import { CANCEL_REASONS, RETURN_REASONS, RETURN_REQUIREMENTS } from "@/lib/cases";
 import { isOwnCloudinaryUrl } from "./cloudinary";
 
 const text = (max = 200) => z.string().trim().max(max);
@@ -88,7 +89,7 @@ export const bannerUpdateSchema = z.object({
 export const bannerMoveSchema = z.object({ direction: z.enum(["up", "down"]) });
 
 export const uploadSignSchema = z.object({
-  kind: z.enum(["avatar", "cover", "store-avatar", "store-cover", "product", "message", "category"]),
+  kind: z.enum(["avatar", "cover", "store-avatar", "store-cover", "product", "message", "category", "case"]),
 });
 export const profileImagesSchema = z.object({
   avatarUrl: imageUrl.nullable().optional(),
@@ -225,6 +226,83 @@ export const wishlistMergeSchema = z.object({ productIds: z.array(z.string().uui
 
 export const transactionConfirmSchema = z.object({ confirmed: z.boolean() });
 export const payoutSchema = z.object({ storeId: z.string().uuid() });
+
+// ───────────────────────── Cancellations, refunds, returns ─────────────────────────
+const orderItemId = z.string().uuid("Choose the item.");
+const otherReason = (r: { reason: string; reasonOther: string }) => r.reason !== "Other" || r.reasonOther.length > 0;
+const OTHER_MESSAGE = { message: "Please describe your reason.", path: ["reasonOther"] };
+
+export const openCaseSchema = z.discriminatedUnion("kind", [
+  z
+    .object({
+      kind: z.literal("cancel"),
+      orderItemId,
+      reason: z.enum(CANCEL_REASONS, { message: "Choose a reason for cancelling." }),
+      reasonOther: text(1000).default(""),
+      refundMethod: z.literal("bank_transfer", { message: "Choose how you want to be refunded." }),
+    })
+    .refine(otherReason, OTHER_MESSAGE),
+  z.object({
+    kind: z.literal("refund"),
+    orderItemId,
+    details: required("Explain the issue", 4000),
+    images: z.array(imageUrl).max(5, "Add up to 5 photos.").default([]),
+  }),
+  z
+    .object({
+      kind: z.literal("return"),
+      orderItemId,
+      reason: z.enum(RETURN_REASONS, { message: "Choose a reason for the return." }),
+      reasonOther: text(1000).default(""),
+      details: required("Explain the issue", 4000),
+      images: z.array(imageUrl).min(1, "Add at least one photo as evidence.").max(5, "Add up to 5 photos."),
+      buyerRequirement: z.enum(Object.keys(RETURN_REQUIREMENTS) as [keyof typeof RETURN_REQUIREMENTS], {
+        message: "Choose what you need.",
+      }),
+    })
+    .refine(otherReason, OTHER_MESSAGE),
+]);
+
+export const refundBankDetailsSchema = z.object({
+  accountHolder: required("Account holder name", 120),
+  accountNumber: required("Account number", 40),
+  bankName: required("Bank name", 120),
+  branchName: required("Branch name", 120),
+  telephone: required("Telephone number", 30),
+});
+
+const shipmentFields = { trackingNumber: required("Tracking number", 100), courierName: required("Courier company name", 100) };
+
+export const caseActionSchema = z.discriminatedUnion("action", [
+  // seller (and admin "approve" once the seller missed the deadline)
+  z.object({ action: z.literal("accept") }),
+  z.object({ action: z.literal("decline_shipped"), ...shipmentFields }),
+  z.object({ action: z.literal("decline_message") }),
+  z.object({ action: z.literal("message_buyer") }),
+  z.object({ action: z.literal("rearrange") }),
+  z.object({ action: z.literal("rearranged"), ...shipmentFields }),
+  // buyer
+  z.object({ action: z.literal("continue") }),
+  z.object({ action: z.literal("received") }),
+  z.object({
+    action: z.literal("return_shipment"),
+    ...shipmentFields,
+    returnCost: z.number({ message: "Enter the package return cost." }).min(0).max(1_000_000),
+  }),
+  z.object({ action: z.literal("bank_details"), bankDetails: refundBankDetailsSchema }),
+  z.object({ action: z.literal("cancel_request") }),
+  // admin
+  z.object({ action: z.literal("approve") }),
+  z.object({ action: z.literal("refund_issued") }),
+  z.object({ action: z.literal("payment_not_received") }),
+  z.object({ action: z.literal("reject"), reason: required("Reason", 1000) }),
+]);
+export type CaseActionInput = z.infer<typeof caseActionSchema>;
+
+export const purchaseReportSchema = z.object({ orderItemId, issue: required("Write the issue", 4000) });
+export const followSchema = z.object({ notify: z.boolean() });
+export const vacationSchema = z.object({ vacationMode: z.boolean() });
+export const balanceActionSchema = z.object({ action: z.enum(["settled", "limit", "reactivate"]) });
 
 export const siteSchema = z.object({
   siteContact: z.object({ email: text(200), phone: text(50), whatsapp: text(50) }),

@@ -3,7 +3,7 @@ import { query } from "./db";
 
 interface NewNotification {
   userId: string;
-  type: "message" | "order" | "return" | "refund" | "cancellation";
+  type: "message" | "order" | "return" | "refund" | "cancellation" | "store" | "payment";
   title: string;
   body?: string;
   link?: string;

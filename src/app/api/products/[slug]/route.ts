@@ -11,15 +11,16 @@ import { createProductSchema } from "@/server/validation";
  */
 export const GET = route(async (req, ctx: RouteContext<"/api/products/[slug]">) => {
   const { slug } = await ctx.params;
-  const row = await queryOne<ProductRow & { store_status: string; owner_id: string }>(
-    `SELECT ${productSelect(true)}, s.status AS store_status, s.owner_id
+  const row = await queryOne<ProductRow & { store_status: string; owner_id: string; selling_limited: boolean }>(
+    `SELECT ${productSelect(true)}, s.status AS store_status, s.owner_id, s.selling_limited_at IS NOT NULL AS selling_limited
        FROM products p JOIN stores s ON s.id = p.store_id
       WHERE p.slug = $1`,
     [slug],
   );
   if (!row) throw notFound("Product not found.");
 
-  if (row.status !== "active" || row.store_status !== "active") {
+  // A store on vacation keeps its listings reachable by link (shown as unavailable); limited selling hides them.
+  if (row.status !== "active" || row.store_status !== "active" || row.selling_limited) {
     const session = await getSession(req);
     const canSee = session && (session.role === "admin" || session.userId === row.owner_id);
     if (!canSee) throw notFound("Product not found.");

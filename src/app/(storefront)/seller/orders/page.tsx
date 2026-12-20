@@ -65,17 +65,26 @@ export default function SellerOrdersPage() {
                           {item.variation && <p className="text-xs text-[var(--color-muted)]">{variationLabel(item.variation)}</p>}
                           <p className="text-xs text-[var(--color-muted)]">Qty {item.quantity}</p>
                           <div className="mt-1">
-                            <ShipByIndicator item={item} />
+                            {!item.cancelledAt && <ShipByIndicator item={item} />}
                           </div>
                         </div>
                       </div>
                       <div className="flex flex-col items-start gap-2 sm:items-end">
-                        <ShipmentEditor
-                          orderId={order.id}
-                          itemId={item.id}
-                          trackingNumber={item.trackingNumber}
-                          courierName={item.courierName}
-                        />
+                        {/* Same rule as the order page: nothing to ship once cancelled, or until won.lk has the buyer's payment. */}
+                        {item.cancelledAt ? (
+                          <p className="text-sm font-semibold text-[var(--color-danger)]">Cancelled - do not ship.</p>
+                        ) : !item.paymentReceived ? (
+                          <p className="text-sm font-medium text-amber-700 sm:max-w-xs sm:text-right">
+                            Waiting for won.lk to receive the buyer&apos;s payment before shipping.
+                          </p>
+                        ) : (
+                          <ShipmentEditor
+                            orderId={order.id}
+                            itemId={item.id}
+                            trackingNumber={item.trackingNumber}
+                            courierName={item.courierName}
+                          />
+                        )}
                         {/* One per order: opens the chat with this order's buyer, with the order attached. */}
                         {index === 0 && (
                           <Link

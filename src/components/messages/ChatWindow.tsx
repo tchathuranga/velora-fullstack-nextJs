@@ -33,6 +33,7 @@ export function ChatWindow({
   onContextSent,
   initialDraft = "",
   inputPlaceholder,
+  notice,
 }: {
   title: string;
   subtitle?: string;
@@ -47,6 +48,8 @@ export function ChatWindow({
   /** Text the message box starts with (e.g. the buyer's username and order id for a payment message). */
   initialDraft?: string;
   inputPlaceholder?: string;
+  /** A note shown above the messages, e.g. "This seller is currently on vacation." */
+  notice?: string;
 }) {
   const [draft, setDraft] = useState(initialDraft);
   const [attachments, setAttachments] = useState<Attachment[]>([]);
@@ -111,6 +114,7 @@ export function ChatWindow({
         <p className="font-semibold text-slate-900">{title}</p>
         {subtitle && <p className="text-xs text-[var(--color-muted)]">{subtitle}</p>}
       </div>
+      {notice && <p className="border-b border-amber-200 bg-amber-50 px-5 py-2 text-xs font-medium text-amber-800">{notice}</p>}
 
       <div className="flex-1 space-y-3 overflow-y-auto px-5 py-4">
         {messages.length === 0 ? (
@@ -165,9 +169,17 @@ export function ChatWindow({
             e.target.value = "";
           }}
         />
-        <Button type="button" variant="outline" size="md" aria-label="Attach photos" onClick={() => fileInput.current?.click()} disabled={sending}>
-          <ImagePlus size={16} />
-        </Button>
+        <button
+          type="button"
+          aria-label="Add photos"
+          title="Add photos"
+          onClick={() => fileInput.current?.click()}
+          disabled={sending}
+          className="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-lg border border-[var(--color-primary)] bg-[var(--color-primary-light)] px-3 py-2 text-sm font-semibold text-[var(--color-primary)] transition hover:bg-[var(--color-primary)] hover:text-white focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-primary)] disabled:cursor-not-allowed disabled:opacity-50"
+        >
+          <ImagePlus size={22} aria-hidden />
+          <span className="hidden sm:inline">Photo</span>
+        </button>
         <input
           value={draft}
           onChange={(e) => setDraft(e.target.value)}

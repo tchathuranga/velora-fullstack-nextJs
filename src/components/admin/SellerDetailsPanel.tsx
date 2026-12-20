@@ -55,6 +55,12 @@ export function SellerDetailsPanel({
           <p className="mb-2 text-xs text-[var(--color-muted)]">
             The admin should use this account to pay the seller&apos;s net sales amount.
           </p>
+          {store.bankDetailsUnreadable && (
+            <p className="mb-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm font-medium text-[var(--color-danger)]">
+              Bank details can&apos;t be read. The server&apos;s bank details key (BANK_DETAILS_KEY) may have changed since the seller saved
+              them. Restore the key, or ask the seller for their details, before paying them.
+            </p>
+          )}
           <dl className="space-y-2 text-sm">
             <Row label="Name" value={store.bankDetails.name} />
             <Row label="Bank A/C Number" value={store.bankDetails.accountNumber} />

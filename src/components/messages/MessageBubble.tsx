@@ -67,7 +67,21 @@ export function MessageBubble({ message, own, viewerRole }: { message: Message; 
           </div>
         )}
 
+        {message.sender === "admin" && viewerRole !== "admin" && (
+          <p className="mb-0.5 text-[10px] font-semibold uppercase tracking-wide text-[var(--color-primary)]">From Won.lk</p>
+        )}
         {message.text && <p className="whitespace-pre-wrap break-words">{message.text}</p>}
+        {message.action && (
+          <Link
+            href={message.action.href}
+            className={clsx(
+              "mt-2 inline-block rounded-lg px-3 py-1.5 text-xs font-semibold",
+              own ? "bg-white text-[var(--color-primary)]" : "bg-[var(--color-primary)] text-white hover:opacity-90",
+            )}
+          >
+            {message.action.label}
+          </Link>
+        )}
         <p className={clsx("mt-1 text-[10px]", own ? "text-white/70" : "text-slate-400")}>{time}</p>
       </div>
       {order && orderOpen && <OrderDetailsModal orderId={order.id} onClose={() => setOrderOpen(false)} />}

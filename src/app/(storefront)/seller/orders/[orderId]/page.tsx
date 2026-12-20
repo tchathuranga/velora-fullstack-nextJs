@@ -13,6 +13,7 @@ import { ShipmentEditor } from "@/components/seller/ShipmentEditor";
 import { ShipByIndicator } from "@/components/seller/ShipByIndicator";
 import { sellerEarnings } from "@/lib/shipping";
 import { formatCurrency, formatDate } from "@/lib/utils";
+import { caseStatusLabel, isActiveCase } from "@/lib/cases";
 
 export default function SellerOrderDetailPage() {
   const { orderId } = useParams<{ orderId: string }>();
@@ -62,8 +63,24 @@ export default function SellerOrderDetailPage() {
         </Link>
       </div>
 
+      {order.awaitingPayment && (
+        <p className="rounded-lg border border-amber-200 bg-amber-50 p-4 text-sm font-medium text-amber-800">
+          New sale - awaiting payment. The buyer pays won.lk by bank transfer. Please don&apos;t process or ship this order until won.lk
+          confirms the payment is received; the buyer&apos;s shipping details are shown after that. Orders not paid within 2 days are
+          cancelled automatically.
+        </p>
+      )}
+
       <section className="card p-6">
         <h2 className="section-title mb-3">Buyer details</h2>
+        {order.addressHidden ? (
+          <p className="text-sm text-slate-700">
+            Buyer username: <span className="font-medium">{order.buyerUsername}</span>.{" "}
+            {order.awaitingPayment
+              ? "The delivery address is hidden until the payment is received."
+              : "The delivery address is not shown because this order was cancelled before it was paid."}
+          </p>
+        ) : (
         <dl className="space-y-1.5 text-sm">
           {details.map(([label, value]) => (
             <div key={label} className="flex gap-2">
@@ -78,6 +95,7 @@ export default function SellerOrderDetailPage() {
             </div>
           )}
         </dl>
+        )}
       </section>
 
       <section className="space-y-4">
@@ -109,15 +127,30 @@ export default function SellerOrderDetailPage() {
                     Quantity: {item.quantity} × {formatCurrency(item.price)} = {formatCurrency(item.quantity * item.price)}
                   </p>
                   {item.shippingCost > 0 && <p className="text-slate-600">Shipping: {formatCurrency(item.shippingCost)}</p>}
-                  <ShipByIndicator item={item} />
+                  {!item.cancelledAt && <ShipByIndicator item={item} />}
+                  {item.cancelledAt && <p className="font-semibold text-[var(--color-danger)]">Cancelled - do not ship.</p>}
+                  {(item.cases ?? []).map((c) => (
+                    <p key={c.id}>
+                      <Link
+                        href={`/seller/cases?kind=${c.kind}&id=${c.id}`}
+                        className={isActiveCase(c) ? "font-semibold text-[var(--color-danger)] hover:underline" : "text-[var(--color-primary)] hover:underline"}
+                      >
+                        {c.id}: {caseStatusLabel(c)}
+                      </Link>
+                    </p>
+                  ))}
                 </div>
               </div>
-              <ShipmentEditor
-                orderId={order.id}
-                itemId={item.id}
-                trackingNumber={item.trackingNumber}
-                courierName={item.courierName}
-              />
+              {item.cancelledAt ? null : !item.paymentReceived ? (
+                <p className="text-sm font-medium text-amber-700 sm:max-w-xs">Waiting for won.lk to receive the buyer&apos;s payment before shipping.</p>
+              ) : (
+                <ShipmentEditor
+                  orderId={order.id}
+                  itemId={item.id}
+                  trackingNumber={item.trackingNumber}
+                  courierName={item.courierName}
+                />
+              )}
             </div>
           );
         })}

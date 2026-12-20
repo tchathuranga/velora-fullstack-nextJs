@@ -43,7 +43,9 @@ export function ProductActions({
   const originalPrice = combination ? combination.compareAtPrice : product.compareAtPrice;
   const onSale = Boolean(originalPrice && originalPrice > price);
   const availableQty = combination?.quantity ?? product.quantity;
-  const outOfStock = availableQty === 0;
+  // A store on vacation keeps its listings reachable by link, but nothing can be bought until it is back.
+  const onVacation = Boolean(product.storeOnVacation);
+  const outOfStock = availableQty === 0 || onVacation;
   const selected: Record<string, string> = { ...(combination?.values ?? {}), ...choices };
   const wishlisted = isWishlisted(product.id);
 
@@ -90,6 +92,8 @@ export function ProductActions({
         <p className="mt-1 flex flex-wrap items-center gap-x-3 text-sm">
           {needsSelection ? (
             <span className="text-[var(--color-muted)]">Select an option below</span>
+          ) : onVacation ? (
+            <span className="rounded-full bg-amber-100 px-2.5 py-0.5 text-xs font-semibold text-amber-800">This seller is currently on vacation.</span>
           ) : outOfStock ? (
             <span className="rounded-full bg-[var(--color-danger-light)] px-2.5 py-0.5 text-xs font-semibold text-[var(--color-danger)]">
               Out of Stock
@@ -213,7 +217,7 @@ export function ProductActions({
             <RotateCcw size={16} className="mt-0.5 shrink-0 text-[var(--color-muted)]" />
             <div>
               <p className="font-medium text-slate-800">Return policy</p>
-              <p className="text-[var(--color-muted)]">Seller accepts returns within 30 days.</p>
+              <p className="text-[var(--color-muted)]">Returns are accepted within 14 days after the estimated delivery date.</p>
             </div>
           </li>
         )}

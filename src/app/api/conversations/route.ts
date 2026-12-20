@@ -14,7 +14,7 @@ export const GET = route(async (req) => {
   if (seller && !session.storeId) throw forbidden("Only approved sellers can view store messages.");
 
   const rows = await query<ConversationRow>(
-    `SELECT ${CONVERSATION_SELECT} WHERE ${seller ? "c.store_id" : "c.buyer_id"} = $1
+    `SELECT ${CONVERSATION_SELECT} WHERE c.kind = 'store' AND ${seller ? "c.store_id" : "c.buyer_id"} = $1
       ORDER BY COALESCE((SELECT max(m.created_at) FROM messages m WHERE m.conversation_id = c.id), c.created_at) DESC`,
     [seller ? session.storeId : session.userId],
   );

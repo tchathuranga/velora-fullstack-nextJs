@@ -4,6 +4,8 @@ import { withTransaction } from "@/server/db";
 import { badRequest, conflict, forbidden, ok, parseBody, route } from "@/server/http";
 import { notify } from "@/server/notifications";
 import { loadOrders } from "@/server/orders";
+import { runCaseSweeps } from "@/server/cases";
+import { sendWonMessage } from "@/server/support";
 import { placeOrderSchema } from "@/server/validation";
 import { addDays, shippingCost, todayInColombo } from "@/lib/shipping";
 import { TRANSACTION_FEE_RATE, variationLabel } from "@/lib/utils";
@@ -21,6 +23,9 @@ interface LockedProduct {
   payment_methods: PaymentMethod[];
   icon: string;
   handling_days_max: number;
+  delivery_days_max: number;
+  vacation_mode: boolean;
+  selling_limited: boolean;
   variations: ProductVariations | null;
 }
 
@@ -54,7 +59,8 @@ export const POST = route(async (req: NextRequest) => {
   const orderId = await withTransaction(async (client) => {
     const { rows: products } = await client.query<LockedProduct>(
       `SELECT p.id, p.store_id, p.title, p.price, p.quantity, p.delivery_fee, p.extra_delivery_fee, p.free_delivery,
-              p.payment_methods, p.icon, p.handling_days_max, product_variations_json(p.id) AS variations
+              p.payment_methods, p.icon, p.handling_days_max, p.delivery_days_max, product_variations_json(p.id) AS variations,
+              s.vacation_mode, s.selling_limited_at IS NOT NULL AS selling_limited
          FROM products p JOIN stores s ON s.id = p.store_id AND s.status = 'active'
         WHERE p.id = ANY($1::uuid[]) AND p.status = 'active'
         ORDER BY p.id
@@ -63,6 +69,10 @@ export const POST = route(async (req: NextRequest) => {
     );
     if (products.length !== productIds.length) throw conflict("Some items in your order are no longer available.");
     const byId = new Map(products.map((p) => [p.id, p]));
+    for (const p of products) {
+      if (p.vacation_mode) throw conflict(`The seller of "${p.title}" is currently on vacation, so it can't be bought right now.`);
+      if (p.selling_limited) throw conflict("Some items in your order are no longer available.");
+    }
 
     for (const p of products) {
       if (!p.payment_methods.includes(input.paymentMethod)) {
@@ -151,10 +161,12 @@ export const POST = route(async (req: NextRequest) => {
     for (const [index, line] of lines.entries()) {
       const { product } = line;
       const shipBy = product.handling_days_max > 0 ? addDays(today, product.handling_days_max) : null;
+      // "Your order will be delivered by ...": the latest handling time plus the latest delivery time, from today.
+      const estimatedDelivery = addDays(today, product.handling_days_max + product.delivery_days_max);
       const { rows } = await client.query<{ id: string }>(
         `INSERT INTO order_items (order_id, product_id, store_id, title, price, quantity, icon, variation, variation_id,
-                                  shipping_cost, ship_by)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) RETURNING id`,
+                                  shipping_cost, ship_by, estimated_delivery)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) RETURNING id`,
         [
           id,
           product.id,
@@ -167,6 +179,7 @@ export const POST = route(async (req: NextRequest) => {
           line.variationId,
           line.shipping,
           shipBy,
+          estimatedDelivery,
         ],
       );
       // The commission is recorded as charged, so a later change of the rate never rewrites past sales.
@@ -209,15 +222,30 @@ export const POST = route(async (req: NextRequest) => {
       "SELECT id, owner_id FROM stores WHERE id = ANY($1::uuid[])",
       [storeIds],
     );
+    const bank = input.paymentMethod === "bank_transfer";
     for (const owner of owners) {
       // Kept to one short line so it reads fully on a phone; it opens the order.
       await notify(
         {
           userId: owner.owner_id,
           type: "order",
-          title: "New order",
+          title: bank ? "New sale - awaiting payment" : "New order",
+          // Bank transfer: the buyer pays won.lk first, so the seller must not ship (or see the address) until it arrives.
+          ...(bank ? { body: "Don't ship yet: won.lk will confirm once the buyer's payment is received." } : {}),
           link: `/seller/orders/${id}`,
         },
+        client,
+      );
+    }
+
+    if (bank) {
+      await sendWonMessage(
+        { buyerId: session.userId },
+        {
+          text: `Thank you for your order ${id}. Please transfer ${"Rs. " + (subtotal + deliveryCost).toLocaleString("en-LK")} to one of won.lk's bank accounts and send the payment receipt here within 2 days (48 hours). Orders that are not paid within 2 days are cancelled automatically.`,
+          orderId: id,
+        },
+        { type: "order", title: "Send your payment receipt", body: `Order ${id}: pay within 2 days.` },
         client,
       );
     }
@@ -235,6 +263,7 @@ export const GET = route(async (req: NextRequest) => {
 
   if (req.nextUrl.searchParams.get("as") === "seller") {
     if (session.role !== "seller" || !session.storeId) throw forbidden("Only approved sellers can view store orders.");
+    await runCaseSweeps();
     return ok(
       await loadOrders(
         "EXISTS (SELECT 1 FROM order_items x WHERE x.order_id = o.id AND x.store_id = $1)",
@@ -245,5 +274,6 @@ export const GET = route(async (req: NextRequest) => {
   }
 
   if (session.role === "admin") throw forbidden();
+  await runCaseSweeps();
   return ok(await loadOrders("o.buyer_id = $1", [session.userId]));
 });

@@ -110,7 +110,8 @@ function BuyerMessagesInner() {
           <ChatWindow
             key={active.id}
             title={active.support ? "Won.lk Support" : active.storeName}
-            subtitle={active.support ? "Send your payment receipt and transaction details to our team." : undefined}
+            subtitle={active.support ? "Messages from Won.lk. Send your payment receipt and transaction details to our team here." : undefined}
+            notice={!active.support && active.storeOnVacation ? "This seller is currently on vacation." : undefined}
             messages={active.messages}
             viewerRole="buyer"
             onSend={async ({ text, images }) => {

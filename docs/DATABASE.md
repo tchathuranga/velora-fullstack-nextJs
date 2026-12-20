@@ -7,8 +7,10 @@ PostgreSQL, accessed with plain `pg` queries from the route handlers. The whole 
 
 ```bash
 npm run db:reset        # DESTRUCTIVE: drops the public schema, applies db/schema.sql, loads admin + demo + test data
+npm run db:upgrade      # updates an existing DB to the current schema, keeping its data (add -- --dry-run to test it first)
 npm run db:seed-admin   # create/update the admin from ADMIN_* in .env.local
 npm run db:test-data    # TEST_DATA=on adds / TEST_DATA=off removes the demo + test data (schema must already exist)
+npm run db:seed-messages # test conversations for the admin message center (add -- --remove to remove them)
 npm test                # builds a throwaway schema from db/schema.sql for every run
 ```
 

@@ -44,12 +44,19 @@ export interface Store {
   status: SellerStatus;
   bankDetails: BankDetails;
   bankDetailsOptional?: BankDetails;
+  /** Owner and admins only: saved bank details can't be decrypted with the server's key. The unreadable ones are left blank above. */
+  bankDetailsUnreadable?: boolean;
   stats: StoreStats;
   coverColor: string;
   profileColor: string;
   /** Uploaded images (Cloudinary); the colours above are the fallback. */
   coverImage?: string;
   profileImage?: string;
+  /** Vacation mode: listings are hidden and can't be bought; messages still work. */
+  vacationMode?: boolean;
+  /** Set when won.lk has limited selling (e.g. an unpaid negative balance): listings are hidden. */
+  sellingLimited?: boolean;
+  followers?: number;
 }
 
 export interface SpecEntry {
@@ -160,6 +167,8 @@ export interface Product {
   reviewCount: number;
   createdAt: string;
   variations?: ProductVariations;
+  /** Single-product responses only: the store is on vacation, so the listing can't be bought right now. */
+  storeOnVacation?: boolean;
 }
 
 export interface OrderItem {
@@ -181,9 +190,105 @@ export interface OrderItem {
   courierName?: string;
   /** Last date (YYYY-MM-DD, Sri Lanka time) the seller should ship this line by. */
   shipBy?: string;
+  /** Latest delivery date (YYYY-MM-DD) promised at purchase: handling time + delivery time. */
+  estimatedDelivery?: string;
+  cancelledAt?: string;
+  /** The buyer confirmed they received the package (no refund can be requested afterwards). */
+  receivedConfirmedAt?: string;
+  /** Bank transfer: won.lk has received the buyer's payment for this line (always true for cash on delivery). */
+  paymentReceived?: boolean;
+  /** Cancellation / refund / return cases opened for this line, newest first. */
+  cases?: CaseSummary[];
+  reported?: boolean;
 }
 
-export type OrderStatus = "processing" | "shipped" | "delivered";
+export type CaseKind = "cancel" | "refund" | "return";
+
+export type CaseStatus =
+  | "open"
+  | "awaiting_buyer"
+  | "awaiting_return_shipment"
+  | "awaiting_bank_details"
+  | "awaiting_admin_refund"
+  | "rearranging"
+  | "completed"
+  | "declined"
+  | "closed"
+  | "cancelled";
+
+export interface CaseSummary {
+  id: string;
+  kind: CaseKind;
+  status: CaseStatus;
+  resolution?: string;
+}
+
+export interface RefundBankDetails {
+  accountHolder: string;
+  accountNumber: string;
+  bankName: string;
+  branchName: string;
+  telephone: string;
+}
+
+/** A buyer's order cancellation (CNL-), refund for an item not received (REF-) or return (RET-) request. */
+export interface OrderCase extends CaseSummary {
+  orderId: string;
+  orderItemId: string;
+  storeId: string;
+  storeName: string;
+  storeSlug: string;
+  buyerId: string;
+  buyerUsername: string;
+  productId?: string;
+  productSlug?: string;
+  productTitle: string;
+  icon: string;
+  quantity: number;
+  paymentMethod: PaymentMethod;
+  /** Bank transfer: an admin marked the payment as received. Always true for cash on delivery. */
+  paymentReceived: boolean;
+  itemAmount: number;
+  shippingCost: number;
+  feeAmount: number;
+  /** What the seller would have earned: item + shipping − won.lk fee. */
+  sellerEarning: number;
+  reason: string;
+  details: string;
+  images: string[];
+  buyerRequirement?: string;
+  refundMethod?: "bank_transfer";
+  approvedBy?: "seller" | "admin";
+  /** The seller missed their deadline, so won.lk can issue the refund. */
+  escalated: boolean;
+  sellerDeadline?: string;
+  buyerDeadline?: string;
+  buyerContinued: boolean;
+  trackingNumber?: string;
+  courierName?: string;
+  estimatedDelivery?: string;
+  returnTrackingNumber?: string;
+  returnCourierName?: string;
+  returnCost?: number;
+  sellerTrackingNumber?: string;
+  sellerCourierName?: string;
+  dispatchBy?: string;
+  hasBankDetails: boolean;
+  /** Admins only. */
+  bankDetails?: RefundBankDetails;
+  /** Admins only: the buyer sent bank details, but they can't be decrypted with the server's key. */
+  bankDetailsUnreadable?: boolean;
+  refundAmount?: number;
+  /** For an accepted return: where the buyer sends the package. */
+  returnAddress?: { fullName: string; businessName: string; address: string; telephone: string };
+  /** The buyer–seller messages about this case (admin view). */
+  conversation?: Message[];
+  createdAt: string;
+  updatedAt: string;
+  closedAt?: string;
+}
+
+export type OrderStatus = "processing" | "shipped" | "delivered" | "cancelled";
 
 export interface Order {
   id: string;
@@ -201,6 +306,10 @@ export interface Order {
   status: OrderStatus;
   createdAt: string;
   trackingSteps: { label: string; done: boolean; date?: string }[];
+  /** Seller view of a bank-transfer order won.lk has not received payment for yet. */
+  awaitingPayment?: boolean;
+  /** Seller view: the buyer's name and address are withheld (payment awaited, or the order was cancelled unpaid). */
+  addressHidden?: boolean;
 }
 
 export type AdminUserRole = "admin" | "seller" | "buyer";
@@ -240,11 +349,110 @@ export interface SellerTransaction {
   /** Set once an admin payout has settled this payment. */
   payoutId?: string;
   createdAt: string;
+  /** cancelled = no money moved; refunded = the buyer got the money back. Both leave the balance. */
+  status: "active" | "cancelled" | "refunded";
+  /** An open cancellation / refund / return case holds this payment back from the balance. */
+  onHold: boolean;
+  caseId?: string;
+  orderId: string;
+  /** Bank transfer: the buyer has sent won.lk a photo (the payment receipt) since ordering. */
+  receiptSent?: boolean;
+  /** Bank transfer still not received after the 2 days: an admin can cancel it ("Not received"). */
+  overdue?: boolean;
+  storeName?: string;
+  shippingCost: number;
+}
+
+export interface SellerAdjustment {
+  id: string;
+  storeId: string;
+  caseId?: string;
+  amount: number;
+  note: string;
+  payoutId?: string;
+  createdAt: string;
+}
+
+export interface SellerPayout {
+  id: string;
+  storeId: string;
+  kind: "payout" | "settlement";
+  amount: number;
+  paidAt: string;
+  receivedAt?: string;
+  transactions: SellerTransaction[];
+  adjustments: SellerAdjustment[];
+}
+
+export interface StoreBalance {
+  /** Net sale from bank transfer (received, not on hold) in the current period. */
+  bankNet: number;
+  /** won.lk fees on cash-on-delivery sales in the current period. */
+  codFees: number;
+  adjustments: number;
+  /** bankNet − codFees + adjustments; can be negative. */
+  available: number;
+  onHold: number;
+  /** Bank-transfer payments won.lk has not received yet. */
+  awaitingPayment: number;
+  negativeSince?: string;
+  /** 7 days after the balance went negative. */
+  settleBy?: string;
+}
+
+/** A store's Payment Overview (seller) / payment details (admin). */
+export interface PaymentOverview {
+  storeId: string;
+  storeName: string;
+  storeSlug: string;
+  balance: StoreBalance;
+  nextPayoutDate: string;
+  sellingLimited: boolean;
+  /** Current period. */
+  transactions: SellerTransaction[];
+  adjustments: SellerAdjustment[];
+  /** Payouts won.lk made that the seller has not confirmed yet, newest first. They join `history` once confirmed. */
+  pendingReceipts: SellerPayout[];
+  /** Completed periods from the last 3 months, newest first. */
+  history: SellerPayout[];
+  adminBankAccounts: AdminBankAccount[];
+}
+
+export interface PurchaseReport {
+  id: string;
+  orderId: string;
+  orderItemId: string;
+  storeId: string;
+  storeName: string;
+  buyerUsername: string;
+  productTitle: string;
+  price: number;
+  shippingCost: number;
+  trackingNumber?: string;
+  courierName?: string;
+  issue: string;
+  createdAt: string;
+}
+
+export interface FollowedStore {
+  storeId: string;
+  slug: string;
+  storeName: string;
+  profileImage?: string;
+  vacationMode: boolean;
+  notify: boolean;
+  followedAt: string;
 }
 
 export interface MessageContext {
   product?: { id: string; slug: string; title: string; image?: string };
   order?: { id: string };
+}
+
+/** A button on a Won.lk system message, e.g. "Manage Cancel Requests". */
+export interface MessageAction {
+  label: string;
+  href: string;
 }
 
 export interface Message extends MessageContext {
@@ -253,11 +461,13 @@ export interface Message extends MessageContext {
   text: string;
   images: string[];
   timestamp: string;
+  action?: MessageAction;
+  caseId?: string;
 }
 
 export interface AppNotification {
   id: string;
-  type: "message" | "order" | "return" | "refund" | "cancellation";
+  type: "message" | "order" | "return" | "refund" | "cancellation" | "store" | "payment";
   title: string;
   body: string;
   link: string;
@@ -274,6 +484,13 @@ export interface Conversation {
   storeName: string;
   /** True for a buyer's thread with the won.lk admin team (no store; `storeName` is "Won.lk Support"). */
   support?: boolean;
+  /** Support threads: whether it is a buyer's or a seller's thread with the won.lk team. */
+  party?: "buyer" | "seller";
+  /** A seller's support thread (admin view): the store it belongs to. */
+  sellerStoreName?: string;
+  sellerStoreSlug?: string;
+  /** The store is on vacation (shown in the chat). */
+  storeOnVacation?: boolean;
   messages: Message[];
 }
 

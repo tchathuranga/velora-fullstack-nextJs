@@ -118,7 +118,7 @@ export default function AccountPage() {
             {orders.flatMap((order) =>
               order.items.map((item) => (
                 <PurchaseHistoryItem
-                  key={`${order.id}-${item.productId}`}
+                  key={item.id}
                   order={order}
                   item={item}
                   product={products.find((p) => p.id === item.productId)}

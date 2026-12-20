@@ -10,9 +10,11 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "db:reset": "node --env-file=.env.local scripts/reset-db.mjs",
+    "db:upgrade": "node --env-file=.env.local scripts/upgrade-db.mjs",
     "db:seed-admin": "node --env-file=.env.local scripts/seed-admin.mjs",
     "db:seed-demo": "node --env-file=.env.local scripts/seed-demo.mjs",
     "db:test-data": "node --env-file=.env.local scripts/seed-test-data.mjs",
+    "db:seed-messages": "node --env-file=.env.local scripts/seed-messages.mjs",
     "db:bank-details": "node --env-file=.env.local scripts/bank-details.mjs"
   },
   "dependencies": {

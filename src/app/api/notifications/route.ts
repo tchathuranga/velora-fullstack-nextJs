@@ -1,4 +1,5 @@
 import { requireSession } from "@/server/auth";
+import { runCaseSweeps } from "@/server/cases";
 import { query, queryOne } from "@/server/db";
 import { ok, parseBody, route } from "@/server/http";
 import { notificationsReadSchema } from "@/server/validation";
@@ -17,6 +18,7 @@ interface NotificationRow {
 /** The signed-in account's bell-icon notifications, newest first, with the total unread count. */
 export const GET = route(async (req) => {
   const session = await requireSession(req);
+  await runCaseSweeps(); // polled every few seconds by signed-in browsers, so deadlines are applied promptly
   const rows = await query<NotificationRow>(
     `SELECT id, type, title, body, link, read_at, created_at FROM notifications
       WHERE user_id = $1 ORDER BY created_at DESC LIMIT 30`,

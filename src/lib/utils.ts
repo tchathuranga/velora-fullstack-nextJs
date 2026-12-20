@@ -46,17 +46,6 @@ export function generateId(prefix = "id"): string {
   return `${prefix}-${Date.now().toString(36)}-${idCounter}`;
 }
 
-export function nextBiweeklyMonday(from: Date = new Date()): Date {
-  const date = new Date(from);
-  const day = date.getDay();
-  const daysUntilMonday = (8 - day) % 7 || 7;
-  date.setDate(date.getDate() + daysUntilMonday);
-  // Push out one more week so payouts land on alternating Mondays.
-  const weekNumber = Math.floor(date.getTime() / (7 * 24 * 60 * 60 * 1000));
-  if (weekNumber % 2 !== 0) date.setDate(date.getDate() + 7);
-  return date;
-}
-
 export function statusLabel(status: string): string {
   return status
     .split("_")

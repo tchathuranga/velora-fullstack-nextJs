@@ -23,6 +23,8 @@ import {
   PackagePlus,
   Rocket,
   ShieldCheck,
+  CreditCard,
+  RotateCcw,
 } from "lucide-react";
 import { Dropdown } from "@/components/ui/Dropdown";
 import { Button } from "@/components/ui/Button";
@@ -229,6 +231,12 @@ export function Header() {
                       <DropdownLink href="/seller/messages" icon={<MessageCircle size={16} />} onClick={close}>
                         Messages
                         <InlineCount count={unread.total} />
+                      </DropdownLink>
+                      <DropdownLink href="/seller/cases?kind=cancel" icon={<RotateCcw size={16} />} onClick={close}>
+                        Cancellations &amp; Returns
+                      </DropdownLink>
+                      <DropdownLink href="/seller/payments" icon={<CreditCard size={16} />} onClick={close}>
+                        Payment Overview
                       </DropdownLink>
                     </>
                   )}
