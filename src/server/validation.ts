@@ -329,6 +329,20 @@ export const followSchema = z.object({ notify: z.boolean() });
 export const vacationSchema = z.object({ vacationMode: z.boolean() });
 export const balanceActionSchema = z.object({ action: z.enum(["settled", "limit", "reactivate"]) });
 
+const day = (label: string) => z.iso.date(`${label} must be a date.`).refine((d) => d >= "0001-01-01", `${label} must be a date.`);
+export const adminOrdersQuerySchema = z
+  .object({
+    q: text(100).optional(),
+    from: day("The start date").optional(),
+    to: day("The end date").optional(),
+    buyerId: z.string().uuid().optional(),
+    storeId: z.string().uuid().optional(),
+    status: z.enum(["processing", "shipped", "delivered", "cancelled"]).optional(),
+    limit: z.coerce.number().int().min(1).max(100).default(25),
+    offset: z.coerce.number().int().min(0).max(10_000_000).default(0),
+  })
+  .refine((f) => !f.from || !f.to || f.from <= f.to, "The start date must not be after the end date.");
+
 export const siteSchema = z.object({
   siteContact: z.object({ email: text(200), phone: text(50), whatsapp: text(50) }),
   adminBankAccounts: z

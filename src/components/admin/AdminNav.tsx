@@ -8,6 +8,7 @@ const links = [
   { href: "/admin/users", label: "Users" },
   { href: "/admin/sellers", label: "Sellers" },
   { href: "/admin/buyers", label: "Buyers" },
+  { href: "/admin/orders", label: "Orders" },
   { href: "/admin/sellers/payments", label: "Payments" },
   { href: "/admin/sellers/negative-balances", label: "Negative Available Funds List" },
   { href: "/admin/cases", label: "Returns & Refunds" },
@@ -24,7 +25,8 @@ export function AdminNav() {
     <nav className="border-t border-white/10 bg-slate-900">
       <div className="container-page flex gap-1 overflow-x-auto py-1">
         {links.map((link) => {
-          const active = pathname === link.href;
+          // An order opened from the list still belongs to Orders.
+          const active = pathname === link.href || (link.href === "/admin/orders" && pathname.startsWith("/admin/orders/"));
           return (
             <Link
               key={link.href}

@@ -323,6 +323,95 @@ export interface Order {
   addressHidden?: boolean;
 }
 
+/** One row of the admin's Orders list. */
+export interface AdminOrderSummary {
+  id: string;
+  createdAt: string;
+  status: OrderStatus;
+  /** Missing when the buyer's account was deleted. */
+  buyerId?: string;
+  buyerUsername: string;
+  /** The name on the delivery address. */
+  buyerName: string;
+  total: number;
+  paymentMethod: PaymentMethod;
+  items: { title: string; quantity: number }[];
+  stores: { id: string; name: string }[];
+  /** Bank transfer: won.lk has not received the payment for every line yet. */
+  awaitingPayment: boolean;
+  openCases: number;
+  reported: boolean;
+}
+
+export interface AdminOrdersPage {
+  items: AdminOrderSummary[];
+  /** How many orders match in all (not just on this page). */
+  total: number;
+}
+
+export interface AdminOrderStore {
+  id: string;
+  slug: string;
+  storeName: string;
+  businessName: string;
+  sellerName: string;
+  telephone: string;
+  email: string;
+  address: string;
+  city: string;
+  status: SellerStatus;
+}
+
+/** What the admin's order page adds to an order line (`itemId` is the order item's id). */
+export interface AdminOrderLine {
+  itemId: string;
+  productSlug?: string;
+  productImage?: string;
+  shippedAt?: string;
+  trackingUpdatedAt?: string;
+  /** When the buyer asked the seller about a missing package (while that is still open). */
+  enquiryAt?: string;
+  payment?: SellerTransaction & {
+    confirmedAt?: string;
+    closedAt?: string;
+    payout?: { kind: SellerPayout["kind"]; paidAt: string; receivedAt?: string };
+  };
+  report?: Pick<PurchaseReport, "id" | "issue" | "createdAt" | "reviewedAt" | "reviewNote">;
+  /** The buyer's review of the product. */
+  feedback?: { rating: number; comment: string; createdAt: string };
+}
+
+export interface AdminOrderThread {
+  id: string;
+  /** store = buyer and seller; support = buyer and won.lk; seller_support = seller and won.lk. */
+  kind: "store" | "support" | "seller_support";
+  storeId?: string;
+  storeName?: string;
+  messages: Message[];
+}
+
+export interface AdminOrderHistoryEntry {
+  at: string;
+  label: string;
+  detail?: string;
+  by?: string;
+}
+
+/** Everything connected to one order, for admins. */
+export interface AdminOrderDetail {
+  order: Order;
+  /** Missing when the buyer's account was deleted. */
+  buyer?: { id: string; username: string; name: string; email: string; status: BuyerStatus; joinedAt: string; orderCount: number };
+  stores: AdminOrderStore[];
+  lines: AdminOrderLine[];
+  cases: OrderCase[];
+  /** Corrections of the sellers' balances caused by this order's requests. */
+  adjustments: SellerAdjustment[];
+  threads: AdminOrderThread[];
+  /** Oldest first. */
+  history: AdminOrderHistoryEntry[];
+}
+
 export type AdminUserRole = "admin" | "seller" | "buyer";
 
 export interface AdminUser {

@@ -251,6 +251,12 @@ export async function listCases(session: Session, as: Viewer, kind?: CaseKind): 
   return rows.map((r) => toCase(r, as));
 }
 
+/** An order's requests, oldest first, for the admin's order page (the bank details stay on the request's own page). */
+export async function casesOfOrder(orderId: string): Promise<OrderCase[]> {
+  const rows = await query<CaseRow>(`SELECT ${CASE_SELECT} WHERE c.order_id = $1 ORDER BY c.created_at`, [orderId]);
+  return rows.map((r) => ({ ...toCase({ ...r, bank_details_enc: null }, "admin"), hasBankDetails: r.bank_details_enc !== null }));
+}
+
 /** One case, as the caller is allowed to see it. Admins and the seller also get the buyer–seller messages about it. */
 export async function getCase(session: Session, id: string): Promise<OrderCase> {
   const row = await queryOne<CaseRow>(`SELECT ${CASE_SELECT} WHERE c.id = $1`, [id.toUpperCase()]);

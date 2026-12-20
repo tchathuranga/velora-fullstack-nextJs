@@ -1,6 +1,8 @@
 import { createApi, fetchBaseQuery } from "@reduxjs/toolkit/query/react";
 import type { AuthUser } from "@/types/auth";
 import type {
+  AdminOrderDetail,
+  AdminOrdersPage,
   AdminUser,
   AppNotification,
   Address,
@@ -15,6 +17,7 @@ import type {
   Message,
   Order,
   OrderCase,
+  OrderStatus,
   PaymentMethod,
   PaymentOverview,
   PurchaseReport,
@@ -93,6 +96,18 @@ export interface ProductsPageArgs {
   storeId?: string;
   limit?: number;
   offset?: number;
+}
+
+export interface AdminOrdersArgs {
+  q?: string;
+  /** YYYY-MM-DD (Sri Lanka time), both included. */
+  from?: string;
+  to?: string;
+  buyerId?: string;
+  storeId?: string;
+  status?: OrderStatus;
+  limit: number;
+  offset: number;
 }
 
 export const ON_SALE_PAGE_SIZE = 12;
@@ -515,6 +530,18 @@ export const api = createApi({
 
     // ───────────── Site & admin ─────────────
     getSite: build.query<SiteConfig, void>({ query: () => "/site", providesTags: ["Site"] }),
+    getAdminOrders: build.query<AdminOrdersPage, AdminOrdersArgs>({
+      query: (args) => {
+        const params = new URLSearchParams();
+        for (const [key, value] of Object.entries(args)) if (value !== undefined && value !== "") params.set(key, String(value));
+        return `/admin/orders?${params}`;
+      },
+      providesTags: ["Orders", "Payments", "Cases", "Reports"],
+    }),
+    getAdminOrder: build.query<AdminOrderDetail, string>({
+      query: (id) => `/admin/orders/${encodeURIComponent(id)}`,
+      providesTags: ["Orders", "Payments", "Cases", "Reports", "Conversations", "AdminBuyers", "AdminStores"],
+    }),
     getAdminBuyers: build.query<Buyer[], void>({ query: () => "/admin/buyers", providesTags: ["AdminBuyers"] }),
     setBuyerStatus: build.mutation<{ id: string; status: BuyerStatus }, { id: string; status: BuyerStatus }>({
       query: ({ id, status }) => ({ url: `/admin/buyers/${id}`, method: "PATCH", body: { status } }),
@@ -688,6 +715,8 @@ export const {
   useToggleWishlistItemMutation,
   useMergeWishlistMutation,
   useGetSiteQuery,
+  useGetAdminOrdersQuery,
+  useGetAdminOrderQuery,
   useGetAdminBuyersQuery,
   useSetBuyerStatusMutation,
   useGetAdminUsersQuery,

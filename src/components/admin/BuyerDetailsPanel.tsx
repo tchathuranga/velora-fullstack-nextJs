@@ -1,3 +1,4 @@
+import Link from "next/link";
 import { AlertCircle } from "lucide-react";
 import { Buyer, BuyerStatus } from "@/types";
 import { Button } from "@/components/ui/Button";
@@ -18,6 +19,9 @@ export function BuyerDetailsPanel({
           <h2 className="text-lg font-semibold text-slate-900">{buyer.username}</h2>
           <p className="text-sm text-[var(--color-muted)]">{buyer.name}</p>
           <p className="text-sm text-[var(--color-muted)]">{buyer.email}</p>
+          <Link href={`/admin/orders?buyer=${buyer.id}&period=all`} className="link-blue text-sm">
+            View orders
+          </Link>
         </div>
         <Button
           variant={status === "active" ? "danger" : "outline"}

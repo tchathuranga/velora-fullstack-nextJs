@@ -24,6 +24,9 @@ export function SellerDetailsPanel({
           <Link href={`/store/${store.slug}`} className="link-blue text-sm">
             View public store page
           </Link>
+          <Link href={`/admin/orders?seller=${store.id}&period=all`} className="link-blue ml-4 text-sm">
+            View orders
+          </Link>
         </div>
         <div className="flex gap-2">
           <Button size="sm" onClick={() => onAction("active")}>
