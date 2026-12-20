@@ -44,6 +44,7 @@ export function SellerDetailsPanel({
           <dl className="space-y-2 text-sm">
             <Row label="Full Name" value={store.fullName} />
             <Row label="Address" value={store.address} />
+            <Row label="City" value={store.city || "Not added yet"} />
             <Row label="Telephone" value={store.telephone} />
             <Row label="Business name" value={store.businessName} />
             <Row label="About Store" value={store.aboutStore} />

@@ -4,8 +4,9 @@ import { nextPayoutDate } from "@/lib/payouts";
 import { todayInColombo } from "@/lib/shipping";
 import { formatCurrency } from "@/lib/utils";
 import type { AdminBankAccount, PaymentOverview, SellerAdjustment, SellerPayout, StoreBalance } from "@/types";
-import { query } from "./db";
-import { badRequest, notFound } from "./http";
+import { query, queryOne, withTransaction } from "./db";
+import { badRequest, conflict, notFound } from "./http";
+import { notifyAdmins } from "./notifications";
 import { TRANSACTION_SELECT, TransactionRow, toTransaction } from "./serializers";
 import { sendWonMessage } from "./support";
 
@@ -15,6 +16,8 @@ import { sendWonMessage } from "./support";
  *  - Cash on delivery: the buyer pays the seller; the seller owes won.lk the fee.
  *  - Available funds = net bank-transfer sales − COD fees + adjustments, for the payments not yet in a payout period.
  *    It can be negative (the seller then settles it with won.lk). Payments with an open case are "On hold" and left out.
+ *  - A payment that was already paid out when the case was opened is shown as on hold too, but the available funds only
+ *    change if the buyer is refunded (an adjustment then takes back what the seller received).
  *  - A payout (or a settlement of a negative balance) closes the period: the payments and adjustments it covered point at it.
  */
 
@@ -28,11 +31,11 @@ export const HELD_SQL = `EXISTS (SELECT 1 FROM order_cases hc WHERE hc.order_ite
 
 const round = (n: number) => Math.round(n * 100) / 100;
 
-/** The store's next payout date (a Monday every other week), as YYYY-MM-DD. It moves on when the seller confirms a payout. */
+/** The store's next payout date (a Monday every other week), as YYYY-MM-DD. It moves on as soon as an admin clicks "Paid". */
 async function storeNextPayoutDate(storeId: string, db?: Db): Promise<string> {
   const [row] = await exec<{ paid_at: Date | null }>(
     db,
-    "SELECT max(paid_at) AS paid_at FROM seller_payouts WHERE store_id = $1 AND kind = 'payout' AND received_at IS NOT NULL",
+    "SELECT max(paid_at) AS paid_at FROM seller_payouts WHERE store_id = $1 AND kind = 'payout'",
     [storeId],
   );
   return nextPayoutDate(row?.paid_at ? todayInColombo(row.paid_at) : null);
@@ -41,13 +44,14 @@ async function storeNextPayoutDate(storeId: string, db?: Db): Promise<string> {
 export async function storeBalance(storeId: string, db?: Db): Promise<Omit<StoreBalance, "negativeSince" | "settleBy">> {
   const [row] = await exec<{ bank_net: number; cod_fees: number; on_hold: number; awaiting: number; adjustments: number }>(
     db,
+    // Lines that are not held are all from the current period (see the inner WHERE).
     `SELECT COALESCE(sum(t.amount - t.fee_amount) FILTER (WHERE t.payment_method = 'bank_transfer' AND t.confirmed AND NOT t.held), 0) AS bank_net,
             COALESCE(sum(t.fee_amount) FILTER (WHERE t.payment_method = 'cod' AND NOT t.held), 0) AS cod_fees,
             COALESCE(sum(t.amount) FILTER (WHERE t.held), 0) AS on_hold,
             COALESCE(sum(t.amount) FILTER (WHERE t.payment_method = 'bank_transfer' AND NOT t.confirmed AND NOT t.held), 0) AS awaiting,
             (SELECT COALESCE(sum(a.amount), 0) FROM seller_adjustments a WHERE a.store_id = $1 AND a.payout_id IS NULL) AS adjustments
        FROM (SELECT t.*, ${HELD_SQL} AS held FROM seller_transactions t
-              WHERE t.store_id = $1 AND t.payout_id IS NULL AND t.status = 'active') t`,
+              WHERE t.store_id = $1 AND t.status = 'active' AND (t.payout_id IS NULL OR ${HELD_SQL})) t`,
     [storeId],
   );
   const bankNet = round(Number(row.bank_net));
@@ -63,23 +67,46 @@ export async function storeBalance(storeId: string, db?: Db): Promise<Omit<Store
   };
 }
 
-/** Records when the balance went below zero (the 7-day settlement clock), or clears it once it no longer is. */
-async function syncNegative(storeId: string, available: number, db?: Db): Promise<Date | null> {
-  const [row] = await exec<{ negative_since: Date | null }>(
-    db,
-    `UPDATE stores SET negative_since = CASE WHEN $2::numeric < 0 THEN COALESCE(negative_since, now()) END
-      WHERE id = $1 RETURNING negative_since`,
-    [storeId, available],
-  );
-  return row?.negative_since ?? null;
+const settleDeadline = (since: Date) => new Date(since.getTime() + NEGATIVE_SETTLE_DAYS * 24 * 60 * 60 * 1000);
+
+/**
+ * Records when the balance went below zero (the 7-day settlement clock), or clears it once it no longer is.
+ * The store is locked first, so the balance read is never older than the last one recorded.
+ */
+function recordNegative(storeId: string) {
+  return withTransaction(async (db) => {
+    await db.query("SELECT 1 FROM stores WHERE id = $1 FOR UPDATE", [storeId]);
+    const balance = await storeBalance(storeId, db);
+    const { rows } = await db.query<{ negative_since: Date | null }>(
+      `UPDATE stores SET negative_since = CASE WHEN $2::numeric < 0 THEN COALESCE(negative_since, now()) END
+        WHERE id = $1 RETURNING negative_since`,
+      [storeId, balance.available],
+    );
+    return { balance, since: rows[0]?.negative_since ?? null };
+  });
 }
 
-export async function fullBalance(storeId: string, db?: Db): Promise<StoreBalance> {
-  const balance = await storeBalance(storeId, db);
-  const since = await syncNegative(storeId, balance.available, db);
+/**
+ * Call after committing anything that can change these stores' available funds (a sale, a confirmed payment, a request
+ * being opened or decided), so the 7 days run from that moment. The change itself is already saved, so a failure here is
+ * only logged: the clock is corrected the next time the balance is read.
+ */
+export async function balanceChanged(...storeIds: string[]) {
+  for (const storeId of new Set(storeIds)) {
+    await recordNegative(storeId).catch((err) => console.error(`Couldn't update the settlement clock of store ${storeId}`, err));
+  }
+}
+
+export async function fullBalance(storeId: string): Promise<StoreBalance> {
+  const [current, store] = await Promise.all([
+    storeBalance(storeId),
+    queryOne<{ negative_since: Date | null }>("SELECT negative_since FROM stores WHERE id = $1", [storeId]),
+  ]);
+  const recorded = store?.negative_since ?? null;
+  const { balance, since } =
+    current.available < 0 === (recorded !== null) ? { balance: current, since: recorded } : await recordNegative(storeId);
   if (!since) return balance;
-  const settleBy = new Date(since.getTime() + NEGATIVE_SETTLE_DAYS * 24 * 60 * 60 * 1000);
-  return { ...balance, negativeSince: since.toISOString(), settleBy: settleBy.toISOString() };
+  return { ...balance, negativeSince: since.toISOString(), settleBy: settleDeadline(since).toISOString() };
 }
 
 interface AdjustmentRow {
@@ -128,7 +155,8 @@ async function loadPayouts(where: string, params: unknown[]): Promise<SellerPayo
     amount: p.amount,
     paidAt: p.paid_at.toISOString(),
     ...(p.received_at ? { receivedAt: p.received_at.toISOString() } : {}),
-    transactions: transactions.filter((t) => t.payout_id === p.id).map(toTransaction),
+    // What the payout covered: a request opened since then holds the line in the current period, not here.
+    transactions: transactions.filter((t) => t.payout_id === p.id).map((t) => ({ ...toTransaction(t), onHold: false })),
     adjustments: adjustments.filter((a) => a.payout_id === p.id).map(toAdjustment),
   }));
 }
@@ -144,7 +172,7 @@ export async function paymentOverview(storeId: string): Promise<PaymentOverview>
   const [balance, nextDate, transactions, adjustments, history, pendingReceipts, banks] = await Promise.all([
     fullBalance(storeId),
     storeNextPayoutDate(storeId),
-    query<TransactionRow>(`SELECT ${TRANSACTION_SELECT} WHERE t.store_id = $1 AND t.payout_id IS NULL ORDER BY t.created_at DESC`, [storeId]),
+    query<TransactionRow>(`SELECT ${TRANSACTION_SELECT} WHERE t.store_id = $1 AND (t.payout_id IS NULL OR (t.status = 'active' AND ${HELD_SQL})) ORDER BY t.created_at DESC`, [storeId]),
     query<AdjustmentRow>("SELECT * FROM seller_adjustments WHERE store_id = $1 AND payout_id IS NULL ORDER BY created_at DESC", [storeId]),
     loadPayouts("store_id = $1 AND received_at > now() - interval '3 months'", [storeId]),
     loadPayouts("store_id = $1 AND kind = 'payout' AND received_at IS NULL", [storeId]),
@@ -203,18 +231,28 @@ export async function payOut(db: Db, storeId: string): Promise<{ payoutId: strin
 }
 
 /** Seller "Mark as received": the payout reached them; the period moves to Payment History and a new one is under way. */
-export async function confirmPayoutReceived(db: Db, storeId: string, payoutId: string) {
+export async function confirmPayoutReceived(db: PoolClient, storeId: string, payoutId: string) {
   const { rows } = await db.query<{ amount: number }>(
     `UPDATE seller_payouts SET received_at = now()
       WHERE id = $1 AND store_id = $2 AND kind = 'payout' AND received_at IS NULL RETURNING amount`,
     [payoutId, storeId],
   );
   if (!rows[0]) throw notFound("There is no payout waiting for your confirmation.");
+  const store = (await db.query<{ store_name: string }>("SELECT store_name FROM stores WHERE id = $1", [storeId])).rows[0];
   const next = await storeNextPayoutDate(storeId, db);
   await sendWonMessage(
     { storeId },
     { text: `You have received ${formatCurrency(Number(rows[0].amount))} in your available funds. Your next payout date is ${slashDate(next)}.` },
     { type: "payment", title: "Payout received", body: `Your next payout date is ${slashDate(next)}.`, link: "/seller/payments" },
+    db,
+  );
+  await notifyAdmins(
+    {
+      type: "payment",
+      title: `Payout confirmed: ${store.store_name}`,
+      body: `${formatCurrency(Number(rows[0].amount))}: The seller has received the payment and confirmed its receipt.`,
+      link: "/admin/sellers/payments",
+    },
     db,
   );
   return { amount: Number(rows[0].amount), nextPayoutDate: next };
@@ -243,6 +281,32 @@ export async function settleNegativeBalance(db: Db, storeId: string): Promise<nu
     db,
   );
   return -available;
+}
+
+/**
+ * Admin "Limit Selling" (only once the 7 days to settle are over) and "Reactivate Selling" (only once the balance is settled).
+ * Returns false if the store already was in that state.
+ */
+export async function setSellingLimited(db: Db, storeId: string, limit: boolean): Promise<boolean> {
+  const { rows } = await db.query<{ negative_since: Date | null; selling_limited_at: Date | null }>(
+    "SELECT negative_since, selling_limited_at FROM stores WHERE id = $1 FOR UPDATE",
+    [storeId],
+  );
+  const store = rows[0];
+  if (!store) throw notFound("Store not found.");
+  if ((store.selling_limited_at !== null) === limit) return false;
+
+  const { available } = await storeBalance(storeId, db);
+  if (limit) {
+    if (available >= 0) throw conflict("This store does not have a negative balance.");
+    if (!store.negative_since || settleDeadline(store.negative_since) > new Date()) {
+      throw conflict(`The seller still has time to settle: selling can be limited ${NEGATIVE_SETTLE_DAYS} days after the balance went negative.`);
+    }
+  } else if (available < 0) {
+    throw conflict("The negative balance is not settled yet. Confirm the seller's payment with Received Negative Balance first.");
+  }
+  await db.query("UPDATE stores SET selling_limited_at = CASE WHEN $2 THEN now() END WHERE id = $1", [storeId, limit]);
+  return true;
 }
 
 /** Every store whose available funds are below zero, for the admin's Negative Available Funds list. */

@@ -2,9 +2,24 @@ import { z } from "zod";
 import { parseDayRange } from "@/lib/shipping";
 import { CANCEL_REASONS, RETURN_REASONS, RETURN_REQUIREMENTS } from "@/lib/cases";
 import { isOwnCloudinaryUrl } from "./cloudinary";
+import { hasContent, sanitizeDescription } from "./html";
 
 const text = (max = 200) => z.string().trim().max(max);
 const required = (label: string, max = 200) => z.string().trim().min(1, `${label} is required.`).max(max);
+
+/** A phone number as people write it: 9 to 15 digits, with an optional leading + and spaces, dots, dashes or brackets. */
+const isPhone = (value: string) => /^\+?\d{9,15}$/.test(value.replace(/[\s().-]/g, ""));
+const phone = (label: string) => required(label, 30).refine(isPhone, `${label} must be a valid phone number, e.g. 0771234567.`);
+const optionalPhone = (label: string) =>
+  text(30).refine((value) => value === "" || isPhone(value), `${label} must be a valid phone number, e.g. 0771234567.`);
+
+/** Banner images are either hosted (https) or embedded by the admin page as a base64 picture; nothing else is an image. */
+function isBannerImage(value: string): boolean {
+  const embedded = /^data:image\/(?:png|jpeg|webp|gif|avif);base64,/.exec(value);
+  if (embedded) return value.length > embedded[0].length && !/[^A-Za-z0-9+/=]/.test(value.slice(embedded[0].length));
+  return /^https:\/\/[^\s"'()<>\\]+$/.test(value) && URL.canParse(value);
+}
+const bannerImage = z.string().max(4_000_000).refine(isBannerImage, "Choose an image file (or an https image address).");
 
 const imageUrl = z
   .string()
@@ -43,8 +58,8 @@ export const addressSchema = z.object({
   street: required("Street address", 200),
   city: required("City", 100),
   province: required("Province", 100),
-  phone1: required("Phone number", 30),
-  phone2: text(30).default(""),
+  phone1: phone("Phone number"),
+  phone2: optionalPhone("Phone number 2").default(""),
   zipCode: required("Zip code", 20),
   email: z.union([z.literal(""), z.string().trim().email().max(200)]).optional(),
 });
@@ -54,14 +69,15 @@ const bankSchema = z.object({
   accountNumber: required("Bank account number", 50),
   bankName: required("Bank name", 100),
   branch: required("Branch", 100),
-  contactNumber: required("Bank contact number", 30),
+  contactNumber: phone("Bank contact number"),
 });
 
 export const createStoreSchema = z.object({
   businessName: required("Business name", 120),
   fullName: required("Full name", 120),
   address: required("Business address", 300),
-  telephone: required("Business telephone", 30),
+  city: required("City", 100),
+  telephone: phone("Business telephone"),
   email: z.string().trim().email("Enter a valid business email.").max(200),
   aboutStore: required("About your store", 2000),
   bankDetails: bankSchema,
@@ -82,9 +98,9 @@ export const bannerCreateSchema = z.object({ title: required("Title", 150) });
 export const bannerUpdateSchema = z.object({
   title: text(150).optional(),
   subtitle: text(300).optional(),
-  imageUrl: z.string().max(4_000_000).nullable().optional(),
+  imageUrl: bannerImage.nullable().optional(),
   /** The image phones show instead (null clears it, so phones fall back to `imageUrl`). */
-  mobileImageUrl: z.string().max(4_000_000).nullable().optional(),
+  mobileImageUrl: bannerImage.nullable().optional(),
 });
 export const bannerMoveSchema = z.object({ direction: z.enum(["up", "down"]) });
 
@@ -95,19 +111,25 @@ export const profileImagesSchema = z.object({
   avatarUrl: imageUrl.nullable().optional(),
   coverUrl: imageUrl.nullable().optional(),
 });
-export const storeImagesSchema = z.object({
+export const storeUpdateSchema = z.object({
   profileImage: imageUrl.nullable().optional(),
   coverImage: imageUrl.nullable().optional(),
+  city: required("City", 100).optional(),
 });
 
 /** Handling / delivery time is typed as text, but it must state the number of days: it is stored as whole numbers and drives deadlines and estimates. */
 const dayRange = (label: string) =>
   required(label, 100).refine((value) => parseDayRange(value) !== null, `${label} must include the number of days, e.g. "2-3 days".`);
 
+/** The smallest price a listing can have: prices are stored with two decimals, so anything lower would be free. */
+const MIN_PRICE = 0.01;
+const PRICE_MESSAGE = "Price must be more than 0.";
+
 export const createProductSchema = z.object({
   title: required("Product title", 100),
   categoryId: z.string().uuid("Select a category.").nullish(),
   subcategoryId: z.string().uuid().nullish(),
+  /** Ignored (so it may be 0) when the listing has variations, which carry their own prices. */
   price: z.number().min(0, "Price can't be negative.").max(100_000_000),
   quantity: z.number().int().min(0).max(1_000_000),
   brand: required("Brand name", 100),
@@ -116,7 +138,8 @@ export const createProductSchema = z.object({
   color: text(100).optional(),
   packageInclude: text(300).optional(),
   customSpecs: z.array(z.object({ label: text(100), value: text(300) })).max(30).default([]),
-  description: required("Description", 100_000),
+  /** Rich text from the seller, shown as HTML on the product page: only harmless formatting is ever stored. */
+  description: required("Description", 100_000).transform(sanitizeDescription).refine(hasContent, "Description is required."),
   handlingTime: dayRange("Handling time"),
   deliveryTime: dayRange("Delivery time"),
   freeDelivery: z.boolean().default(false),
@@ -141,7 +164,7 @@ export const createProductSchema = z.object({
             id: z.string().max(100),
             values: z.record(z.string(), z.string()),
             quantity: z.number().int().min(0),
-            price: z.number().min(0),
+            price: z.number().min(MIN_PRICE, PRICE_MESSAGE).max(100_000_000),
             /** This variation's original price while it is on sale (shown crossed out next to `price`). */
             compareAtPrice: z.number().positive().max(100_000_000).nullish(),
           }),
@@ -152,6 +175,7 @@ export const createProductSchema = z.object({
 }).superRefine((value, ctx) => {
   const combos = value.variations?.combinations ?? [];
   let onSale = false;
+  if (combos.length === 0 && value.price < MIN_PRICE) ctx.addIssue({ code: "custom", path: ["price"], message: PRICE_MESSAGE });
   if (combos.length > 0) {
     combos.forEach((c, i) => {
       if (c.compareAtPrice == null) return;
@@ -268,7 +292,7 @@ export const refundBankDetailsSchema = z.object({
   accountNumber: required("Account number", 40),
   bankName: required("Bank name", 120),
   branchName: required("Branch name", 120),
-  telephone: required("Telephone number", 30),
+  telephone: phone("Telephone number"),
 });
 
 const shipmentFields = { trackingNumber: required("Tracking number", 100), courierName: required("Courier company name", 100) };
@@ -300,6 +324,7 @@ export const caseActionSchema = z.discriminatedUnion("action", [
 export type CaseActionInput = z.infer<typeof caseActionSchema>;
 
 export const purchaseReportSchema = z.object({ orderItemId, issue: required("Write the issue", 4000) });
+export const reviewReportSchema = z.object({ reviewed: z.boolean(), note: text(2000) });
 export const followSchema = z.object({ notify: z.boolean() });
 export const vacationSchema = z.object({ vacationMode: z.boolean() });
 export const balanceActionSchema = z.object({ action: z.enum(["settled", "limit", "reactivate"]) });

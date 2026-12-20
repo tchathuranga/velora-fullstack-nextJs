@@ -35,6 +35,13 @@ function AdminMessagesInner() {
   const [opened, setOpened] = useState<Conversation | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(params.get("c"));
   const [orderId, setOrderId] = useState<string | null>(null);
+  // A notification opened while this page is already showing only changes the address, so follow it to its thread.
+  const threadParam = params.get("c");
+  const [followedParam, setFollowedParam] = useState(threadParam);
+  if (threadParam !== followedParam) {
+    setFollowedParam(threadParam);
+    if (threadParam) setSelectedId(threadParam);
+  }
   const requested = useRef<string | null>(null);
 
   useEffect(() => {

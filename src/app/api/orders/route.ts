@@ -5,6 +5,7 @@ import { badRequest, conflict, forbidden, ok, parseBody, route } from "@/server/
 import { notify } from "@/server/notifications";
 import { loadOrders } from "@/server/orders";
 import { runCaseSweeps } from "@/server/cases";
+import { balanceChanged } from "@/server/payments";
 import { sendWonMessage } from "@/server/support";
 import { placeOrderSchema } from "@/server/validation";
 import { addDays, shippingCost, todayInColombo } from "@/lib/shipping";
@@ -14,6 +15,7 @@ import type { PaymentMethod, ProductVariations } from "@/types";
 interface LockedProduct {
   id: string;
   store_id: string;
+  owner_id: string;
   title: string;
   price: number;
   quantity: number;
@@ -56,11 +58,11 @@ export const POST = route(async (req: NextRequest) => {
   }
   const productIds = [...new Set([...wanted.values()].map((w) => w.productId))];
 
-  const orderId = await withTransaction(async (client) => {
+  const { id: orderId, storeIds } = await withTransaction(async (client) => {
     const { rows: products } = await client.query<LockedProduct>(
       `SELECT p.id, p.store_id, p.title, p.price, p.quantity, p.delivery_fee, p.extra_delivery_fee, p.free_delivery,
               p.payment_methods, p.icon, p.handling_days_max, p.delivery_days_max, product_variations_json(p.id) AS variations,
-              s.vacation_mode, s.selling_limited_at IS NOT NULL AS selling_limited
+              s.owner_id, s.vacation_mode, s.selling_limited_at IS NOT NULL AS selling_limited
          FROM products p JOIN stores s ON s.id = p.store_id AND s.status = 'active'
         WHERE p.id = ANY($1::uuid[]) AND p.status = 'active'
         ORDER BY p.id
@@ -70,6 +72,7 @@ export const POST = route(async (req: NextRequest) => {
     if (products.length !== productIds.length) throw conflict("Some items in your order are no longer available.");
     const byId = new Map(products.map((p) => [p.id, p]));
     for (const p of products) {
+      if (p.owner_id === session.userId) throw forbidden(`"${p.title}" is your own listing, so you can't buy it.`);
       if (p.vacation_mode) throw conflict(`The seller of "${p.title}" is currently on vacation, so it can't be bought right now.`);
       if (p.selling_limited) throw conflict("Some items in your order are no longer available.");
     }
@@ -250,8 +253,10 @@ export const POST = route(async (req: NextRequest) => {
       );
     }
 
-    return id;
+    return { id, storeIds };
   });
+  // The fee on a cash-on-delivery sale is owed to won.lk at once; a bank transfer only counts once it is received.
+  if (input.paymentMethod === "cod") await balanceChanged(...storeIds);
 
   const [order] = await loadOrders("o.id = $1", [orderId]);
   return NextResponse.json(order, { status: 201 });

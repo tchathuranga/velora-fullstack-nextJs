@@ -12,13 +12,22 @@ import { Input } from "@/components/ui/Input";
 import { Modal } from "@/components/ui/Modal";
 import { PageLoader } from "@/components/ui/PageLoader";
 import { CASE_KIND_LABEL, isActiveCase } from "@/lib/cases";
+import { formatDays } from "@/lib/shipping";
 import { formatCurrency, formatDate } from "@/lib/utils";
 import { getErrorMessage, useCaseActionMutation, useGetCaseQuery } from "@/Redux/api";
 import type { OrderCase } from "@/types";
 
+const SIGNATURE = "Best regards,\nWon.lk Customer Support Team";
+
 const SUBMITTED: Record<OrderCase["kind"], string> = {
   cancel: "Your order cancellation request has been sent to the seller, who has 2 days (48 hours) to respond.",
-  refund: "Your refund request has been submitted. It will be reviewed by the seller within 3 days.",
+  refund: [
+    "Dear Buyer,",
+    "Thank you for submitting the required details.",
+    "Your refund request will be reviewed by the seller within 3 days, and the issue is expected to be resolved within the same period.",
+    "Thank you for your patience and understanding.",
+    SIGNATURE,
+  ].join("\n\n"),
   return: "Your return request has been submitted. It will be reviewed by the seller within 3 days.",
 };
 
@@ -45,28 +54,47 @@ function ReturnShipmentForm({ c }: { c: OrderCase }) {
       }}
     >
       <h3 className="section-title">Apply return refund</h3>
+      <div className="space-y-2 text-sm text-slate-700">
+        <p className="font-semibold">Dear Buyer,</p>
+        <p>
+          {c.approvedBy === "admin" ? "The Won.lk team has" : "The seller has"} accepted your return request and agreed to issue a full refund.
+          First, you need to return the package to the seller using the return details provided below.
+        </p>
+      </div>
       {c.returnAddress && (
         <div className="rounded-lg bg-slate-50 p-4">
-          <p className="mb-2 text-sm font-semibold text-slate-900">Send the package back to</p>
+          <p className="mb-2 text-sm font-semibold text-slate-900">Seller&apos;s return details</p>
           <DetailRows
             rows={[
-              ["Full name", c.returnAddress.fullName],
+              ["Seller's full name", c.returnAddress.fullName],
               ["Business name", c.returnAddress.businessName],
-              ["Address", c.returnAddress.address],
-              ["Phone", c.returnAddress.telephone],
+              ["Seller's address", c.returnAddress.address],
+              ...(c.returnAddress.city ? ([["Seller's city", c.returnAddress.city]] as [string, string][]) : []),
+              ["Seller's phone number", c.returnAddress.telephone],
             ]}
           />
         </div>
       )}
-      <ul className="list-disc space-y-1 pl-5 text-sm text-slate-700">
-        <li>Pack the item securely with everything that came with it.</li>
-        <li>Send it to the address above with a courier that gives you a tracking number, and keep the receipt.</li>
-        <li>Enter the return shipment details below. You will then be asked for the bank account to refund.</li>
-      </ul>
+      <div className="space-y-2 text-sm text-slate-700">
+        <h4 className="font-semibold text-slate-900">Important return instructions</h4>
+        <p>Please make sure that:</p>
+        <ol className="list-decimal space-y-1 pl-5">
+          <li>The product is returned in its original condition.</li>
+          <li>All original package contents, accessories, and parts are included.</li>
+          <li>Nothing is missing from the original package.</li>
+          <li>The package is securely packed before returning it.</li>
+        </ol>
+        <p>
+          <strong>Please note:</strong> Missing parts, incomplete packages, or product damage may result in a deduction from your refund amount.
+        </p>
+        <p>Thank you for your cooperation.</p>
+        <p className="font-semibold">Won.lk Customer Support Team</p>
+      </div>
       <h4 className="text-sm font-semibold text-slate-900">Return shipment details</h4>
+      <p className="text-sm text-slate-700">Enter these details after handing the package over to the courier. You will then be asked for your bank details.</p>
       <div className="grid gap-3 sm:grid-cols-3">
-        <Input label="Tracking number" required value={trackingNumber} onChange={(e) => setTrackingNumber(e.target.value)} />
-        <Input label="Courier service" required value={courierName} onChange={(e) => setCourierName(e.target.value)} />
+        <Input label="Return tracking number" required value={trackingNumber} onChange={(e) => setTrackingNumber(e.target.value)} />
+        <Input label="Return courier name" required value={courierName} onChange={(e) => setCourierName(e.target.value)} />
         <Input label="Package return cost (Rs.)" required type="number" min={0} step="0.01" value={returnCost} onChange={(e) => setReturnCost(e.target.value)} />
       </div>
       {error && <p className="text-sm text-[var(--color-danger)]">{error}</p>}
@@ -105,7 +133,7 @@ function BuyerCase({ c, isNew }: { c: OrderCase; isNew: boolean }) {
       </div>
 
       {isNew && c.status === "open" && (
-        <p className="mt-4 rounded-lg bg-[var(--color-primary-light)] p-4 text-sm text-[var(--color-primary)]">{SUBMITTED[c.kind]}</p>
+        <p className="mt-4 whitespace-pre-line rounded-lg bg-[var(--color-primary-light)] p-4 text-sm text-[var(--color-primary)]">{SUBMITTED[c.kind]}</p>
       )}
 
       <div className="card mt-6 space-y-6 p-6">
@@ -116,7 +144,7 @@ function BuyerCase({ c, isNew }: { c: OrderCase; isNew: boolean }) {
               <Link href={chatLink} className="link-blue font-medium">
                 Read the message
               </Link>
-              . Please choose one of the options below
+              . Please reply to the seller or choose one of the options below
               {c.buyerDeadline ? ` by ${new Date(c.buyerDeadline).toLocaleString("en-US", { dateStyle: "medium", timeStyle: "short" })}` : ""}. If you
               don&apos;t answer in time, we will consider the package received and close the request.
             </p>
@@ -135,6 +163,11 @@ function BuyerCase({ c, isNew }: { c: OrderCase; isNew: boolean }) {
             <Link href={chatLink} className="link-blue font-medium">
               Message to seller
             </Link>
+            {c.sellerMessaged && !c.buyerContinued && (
+              <Button size="sm" disabled={isLoading} onClick={() => run("continue")}>
+                Continue the refund process
+              </Button>
+            )}
             <Button variant="outline" size="sm" disabled={isLoading} onClick={() => run("received")}>
               I received the package
             </Button>
@@ -144,9 +177,14 @@ function BuyerCase({ c, isNew }: { c: OrderCase; isNew: boolean }) {
         {c.status === "awaiting_return_shipment" && <ReturnShipmentForm c={c} />}
         {c.status === "awaiting_bank_details" && <BankDetailsForm c={c} />}
         {c.status === "awaiting_admin_refund" && (
-          <p className="rounded-lg bg-[var(--color-primary-light)] p-4 text-sm text-[var(--color-primary)]">
-            Thank you for submitting your refund request and bank details. Our admin team will review your request and send the refund
-            within 48 hours. You will be notified in the message center when it is done.
+          <p className="whitespace-pre-line rounded-lg bg-green-50 p-4 text-sm text-[var(--color-success)]">
+            {[
+              "Dear Buyer,",
+              c.kind === "return" ? "Thank you for submitting your return and refund request." : "Thank you for submitting your refund request and bank details.",
+              "Our admin team will review your case and process your refund within 48 hours. You will be notified in the message center when it is done.",
+              "Thank you for your patience and cooperation.",
+              SIGNATURE,
+            ].join("\n\n")}
           </p>
         )}
         {c.status === "completed" && c.resolution === "refunded" && (
@@ -159,12 +197,34 @@ function BuyerCase({ c, isNew }: { c: OrderCase; isNew: boolean }) {
             <h3 className="section-title mb-2">Re-arrange return</h3>
             <DetailRows
               rows={[
-                ["Status", c.status === "rearranging" ? "The seller is re-arranging your package" : "Re-arranged package dispatched"],
+                [
+                  "Return status",
+                  c.status === "rearranging"
+                    ? "Package Re-arrangement in Progress"
+                    : "Your re-arranged package has been handed over to the courier.",
+                ],
+                ...(c.handlingDays ? ([["Seller handling time", formatDays(c.handlingDays.min, c.handlingDays.max)]] as [string, string][]) : []),
                 ["Expected dispatch date", c.dispatchBy ? formatDate(c.dispatchBy) : "-"],
-                ["Tracking number", c.sellerTrackingNumber ?? "Not available yet"],
-                ["Courier", c.sellerCourierName ?? "Not available yet"],
+                ...(c.sellerTrackingNumber
+                  ? ([
+                      ["Tracking number", c.sellerTrackingNumber],
+                      ["Courier company", c.sellerCourierName ?? "-"],
+                    ] as [string, string][])
+                  : ([["Tracking details", "To be updated by the seller once the package is handed over to the courier."]] as [string, string][])),
               ]}
             />
+            <div className="mt-3 space-y-2 text-sm text-slate-700">
+              {c.status === "rearranging" && c.dispatchBy && (
+                <p>
+                  Dear Buyer, the seller will re-arrange your package and hand it over to the courier by {formatDate(c.dispatchBy)}. This date is
+                  calculated from the seller&apos;s handling time.
+                </p>
+              )}
+              <p>
+                If you have any questions or experience any issues regarding the product re-arrangement, please feel free to contact us. We are
+                always happy to assist you.
+              </p>
+            </div>
             <Link href="/account/messages?support=1" className="link-blue mt-3 inline-block text-sm font-medium">
               Contact us
             </Link>

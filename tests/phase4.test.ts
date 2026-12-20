@@ -9,7 +9,7 @@ import { DELETE as deleteUser } from "@/app/api/admin/users/[id]/route";
 import { POST as postFeedback } from "@/app/api/feedback/route";
 import { POST as placeOrder } from "@/app/api/orders/route";
 import { GET as listProducts } from "@/app/api/products/route";
-import { GET as myStore } from "@/app/api/stores/mine/route";
+import { GET as myStore, PATCH as updateMyStore } from "@/app/api/stores/mine/route";
 import { GET as publicStores, POST as createStore } from "@/app/api/stores/route";
 import { bankKey, decryptJson, encryptJson, isEncrypted } from "../scripts/lib/bank-crypto.mjs";
 import { encryptBankDetails } from "@/server/crypto";
@@ -143,7 +143,26 @@ describe("audit log", () => {
 
 describe("encrypted bank details", () => {
   const bank = { name: "Seller One", accountNumber: "1234567890", bankName: "Demo Bank", branch: "Colombo", contactNumber: "0112345678" };
-  const application = (b: object) => ({ businessName: "Crypto Shop", fullName: "Owner", address: "1 Road", telephone: "0112223334", email: "shop@example.com", aboutStore: "About us", bankDetails: bank, ...b });
+  const application = (b: object) => ({ businessName: "Crypto Shop", fullName: "Owner", address: "1 Road", city: "Galle", telephone: "0112223334", email: "shop@example.com", aboutStore: "About us", bankDetails: bank, ...b });
+
+  it("asks for the seller's city, lets only the owner change it, and keeps it private", async () => {
+    const owner = await createUser();
+    const apply = (b: object) => call(createStore, "/api/stores", { method: "POST", cookie: owner.cookie, body: application(b) });
+    expect((await apply({ city: " " })).status).toBe(400);
+    const created = await apply({ city: "Dharga town" });
+    expect(created.json.store.city).toBe("Dharga town");
+
+    const change = (cookie: string, body: object) => call(updateMyStore, "/api/stores/mine", { method: "PATCH", cookie, body });
+    expect((await change(owner.cookie, { city: "" })).status).toBe(400);
+    expect((await change(owner.cookie, { city: "Beruwala" })).json.store.city).toBe("Beruwala");
+    expect((await change(owner.cookie, { coverImage: null })).json.store.city).toBe("Beruwala"); // other changes leave it alone
+    await change((await createUser()).cookie, { city: "Elsewhere" });
+
+    await query("UPDATE stores SET status = 'active' WHERE id = $1", [created.json.store.id]);
+    const publicView = (await call(publicStores, "/api/stores")).json.find((s: { id: string }) => s.id === created.json.store.id);
+    expect(publicView.city).toBe("");
+    expect((await queryOne<{ city: string }>("SELECT city FROM stores WHERE id = $1", [created.json.store.id]))!.city).toBe("Beruwala");
+  });
 
   it("stores them encrypted (never as plaintext) and shows them only to the owner and admins", async () => {
     const owner = await createUser();

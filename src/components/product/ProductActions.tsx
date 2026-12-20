@@ -19,11 +19,14 @@ export function ProductActions({
   product,
   combination,
   onSelectCombination,
+  ownListing = false,
 }: {
   product: Product;
   /** The variation currently selected on the page (null for listings without variations). */
   combination: VariationCombination | null;
   onSelectCombination: (id: string) => void;
+  /** The signed-in seller's own listing: shown as buyers see it, but it can't be bought. */
+  ownListing?: boolean;
 }) {
   const { addToCart } = useCart();
   const { isWishlisted, toggleWishlist } = useWishlist();
@@ -90,10 +93,10 @@ export function ProductActions({
           <p className="text-xs text-[var(--color-muted)]">Sale ends {new Date(product.saleEndsAt).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" })}</p>
         )}
         <p className="mt-1 flex flex-wrap items-center gap-x-3 text-sm">
-          {needsSelection ? (
-            <span className="text-[var(--color-muted)]">Select an option below</span>
-          ) : onVacation ? (
+          {onVacation ? (
             <span className="rounded-full bg-amber-100 px-2.5 py-0.5 text-xs font-semibold text-amber-800">This seller is currently on vacation.</span>
+          ) : needsSelection ? (
+            <span className="text-[var(--color-muted)]">Select an option below</span>
           ) : outOfStock ? (
             <span className="rounded-full bg-[var(--color-danger-light)] px-2.5 py-0.5 text-xs font-semibold text-[var(--color-danger)]">
               Out of Stock
@@ -224,10 +227,10 @@ export function ProductActions({
       </ul>
 
       <div className="flex flex-col gap-2 sm:flex-row">
-        <Button variant="accent" size="lg" className="flex-1" onClick={handleBuyNow} disabled={outOfStock || needsSelection}>
+        <Button variant="accent" size="lg" className="flex-1" onClick={handleBuyNow} disabled={ownListing || outOfStock || needsSelection}>
           Buy It Now
         </Button>
-        <Button variant="outline" size="lg" className="flex-1" onClick={handleAddToCart} disabled={outOfStock || needsSelection}>
+        <Button variant="outline" size="lg" className="flex-1" onClick={handleAddToCart} disabled={ownListing || outOfStock || needsSelection}>
           {justAdded ? (
             <>
               <Check size={16} /> Added
@@ -237,6 +240,7 @@ export function ProductActions({
           )}
         </Button>
       </div>
+      {ownListing && <p className="text-center text-sm text-[var(--color-muted)]">This is your own listing, so you can&apos;t buy it.</p>}
       <Button variant="ghost" fullWidth onClick={() => toggleWishlist(product.id)}>
         <Heart size={16} className={clsx(wishlisted && "fill-[var(--color-danger)] text-[var(--color-danger)]")} />
         {wishlisted ? "Added to Wishlist" : "Add to Wishlist"}

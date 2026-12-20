@@ -3,10 +3,10 @@ import { NextResponse } from "next/server";
 import { requireSeller } from "@/server/auth";
 import { query, queryOne, withTransaction } from "@/server/db";
 import { badRequest, forbidden, isUuid, ok, parseBody, route } from "@/server/http";
-import { PRODUCT_COLUMNS, assertListingImages, assertSubcategoryMatches, productValues, saveVariations } from "@/server/products";
+import { PRODUCT_COLUMNS, assertListingImages, assertCategoryMatches, productValues, saveVariations } from "@/server/products";
 import { ON_SALE_SQL, ProductRow, productSelect, toProduct } from "@/server/serializers";
 import { createProductSchema, slugify } from "@/server/validation";
-import { notify } from "@/server/notifications";
+import { notifyNewListings } from "@/server/notifications";
 
 /** The home-page sections, each with the filter and ordering that define it. */
 const SECTIONS = {
@@ -79,12 +79,12 @@ export const GET = route(async (req) => {
 export const POST = route(async (req) => {
   const session = await requireSeller(req);
   const input = await parseBody(req, createProductSchema);
-  const store = await queryOne<{ store_name: string; selling_limited_at: Date | null; vacation_mode: boolean }>(
-    "SELECT store_name, selling_limited_at, vacation_mode FROM stores WHERE id = $1",
+  const store = await queryOne<{ selling_limited_at: Date | null }>(
+    "SELECT selling_limited_at FROM stores WHERE id = $1",
     [session.storeId],
   );
   if (store?.selling_limited_at) throw forbidden("Your selling is limited until your negative balance is settled.");
-  await assertSubcategoryMatches(input);
+  await assertCategoryMatches(input);
   assertListingImages(input);
 
   const slug = `${slugify(input.title, "product")}-${randomBytes(3).toString("hex")}`;
@@ -97,18 +97,13 @@ export const POST = route(async (req) => {
       [slug, session.storeId, ...productValues(input)],
     );
     await saveVariations(client, rows[0].id, input.variations);
-    // Followers who keep the store's notifications on hear about every new listing (not while it is hidden for vacation).
-    if (!store?.vacation_mode) {
-      const { rows: followers } = await client.query<{ buyer_id: string }>(
-        "SELECT buyer_id FROM store_follows WHERE store_id = $1 AND notify",
-        [session.storeId],
-      );
-      for (const f of followers) {
-        await notify(
-          { userId: f.buyer_id, type: "store", title: `New from ${store?.store_name ?? "a store you follow"}`, body: input.title, link: `/product/${slug}` },
-          client,
-        );
-      }
+    // Followers who keep the store's notifications on hear about every new listing. While the store is on vacation the
+    // listing is hidden, so they hear when the vacation ends. The lock stops Vacation Mode from changing in between.
+    const { rows: stores } = await client.query<{ vacation_mode: boolean }>("SELECT vacation_mode FROM stores WHERE id = $1 FOR SHARE", [session.storeId]);
+    if (stores[0].vacation_mode) {
+      await client.query("UPDATE products SET announce_after_vacation = true WHERE id = $1", [rows[0].id]);
+    } else {
+      await notifyNewListings(session.storeId, [rows[0].id], client);
     }
     return rows[0].id;
   });

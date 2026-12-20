@@ -41,7 +41,7 @@ export function CategoryDetailsPanel({
 
       <div className="mt-6">
         <h3 className="text-sm font-semibold text-slate-900">Card photo</h3>
-        <p className="mt-1 text-xs text-[var(--color-muted)]">Shown on this category's card on the home page.</p>
+        <p className="mt-1 text-xs text-[var(--color-muted)]">Shown on this category&apos;s card on the home page.</p>
         <div className="mt-2 flex items-center gap-3">
           <div
             className="relative h-24 w-40 overflow-hidden rounded-xl bg-slate-200 bg-cover bg-center"

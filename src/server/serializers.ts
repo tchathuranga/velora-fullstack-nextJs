@@ -1,4 +1,5 @@
 import { BANK_PAYMENT_HOURS } from "@/lib/cases";
+import { formatDays } from "@/lib/shipping";
 import { decryptBankDetails } from "./crypto";
 import type {
   Address,
@@ -33,6 +34,7 @@ export interface StoreRow {
   business_name: string;
   full_name: string;
   address: string;
+  city: string;
   telephone: string;
   email: string;
   about_store: string;
@@ -72,7 +74,7 @@ function readBank(storeId: string, encrypted: string | null, plain: BankDetails 
 
 /** Select list shared by every store query; stats are computed live from products / order_items. */
 export const STORE_SELECT = `
-  s.id, s.slug, s.store_name, s.business_name, s.full_name, s.address, s.telephone, s.email, s.about_store,
+  s.id, s.slug, s.store_name, s.business_name, s.full_name, s.address, s.city, s.telephone, s.email, s.about_store,
   s.status, s.bank_details, s.bank_details_optional, s.bank_details_enc, s.bank_details_optional_enc, s.cover_color, s.profile_color, s.cover_image_url, s.profile_image_url, s.created_at,
   (SELECT count(*) FROM products p WHERE p.store_id = s.id AND p.status = 'active') AS active_listings,
   (SELECT count(*) FROM products p WHERE p.store_id = s.id AND p.status = 'ended') AS unsold_listings,
@@ -112,6 +114,7 @@ export function toStore(row: StoreRow, includePrivate: boolean): Store {
     },
     fullName: includePrivate ? row.full_name : "",
     address: includePrivate ? row.address : "",
+    city: includePrivate ? row.city : "",
     telephone: includePrivate ? row.telephone : "",
     email: includePrivate ? row.email : "",
     bankDetails: bank === "unreadable" || bank === null ? EMPTY_BANK : bank,
@@ -230,13 +233,6 @@ export function productSelect(full: boolean): string {
 
 const NEW_WINDOW_MS = 30 * 24 * 60 * 60 * 1000;
 
-/** 2,3 -> "2-3 days"; 3,3 -> "3 days"; 1,1 -> "1 day"; 0 (unknown) -> "". */
-function formatDays(min: number, max: number): string {
-  if (max <= 0) return "";
-  if (min === max) return `${max} ${max === 1 ? "day" : "days"}`;
-  return `${min}-${max} days`;
-}
-
 /** jsonb does not keep object key order, so put each combination's values back in the seller's attribute order. */
 function orderedVariations(v: ProductVariations): ProductVariations {
   const names = v.attributes.map((a) => a.name);
@@ -352,6 +348,8 @@ export interface OrderItemRow {
   payment_received: boolean;
   cases: CaseSummary[];
   reported: boolean;
+  not_received_at: Date | null;
+  not_received_reply_by: Date | null;
   id: string;
 }
 
@@ -381,6 +379,7 @@ export function toOrder(row: OrderRow, items: OrderItemRow[]): Order {
         paymentReceived: i.payment_received,
         cases: i.cases.map((c) => ({ id: c.id, kind: c.kind, status: c.status, ...(c.resolution ? { resolution: c.resolution } : {}) })),
         ...(i.reported ? { reported: true } : {}),
+        ...(i.not_received_at ? { enquiry: i.not_received_reply_by ? { replyBy: iso(i.not_received_reply_by) } : {} } : {}),
       }),
     ),
     subtotal: row.subtotal,

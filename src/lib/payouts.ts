@@ -20,12 +20,12 @@ export function payoutDateSettledBy(paidOn: string): string {
 }
 
 /**
- * The next payout date to show a seller. Once they confirm a payout, it is the date after the one that payout was for;
- * `lastConfirmedPaidOn` is the day won.lk made the latest payout the seller has confirmed.
+ * The next payout date to show a seller. Once won.lk has paid them, it is the date after the one that payout was for;
+ * `lastPaidOn` is the day won.lk made its latest payout to them.
  */
-export function nextPayoutDate(lastConfirmedPaidOn: string | null, today: string = todayInColombo()): string {
+export function nextPayoutDate(lastPaidOn: string | null, today: string = todayInColombo()): string {
   const upcoming = payoutDateFrom(today);
-  if (!lastConfirmedPaidOn) return upcoming;
-  const following = addDays(payoutDateSettledBy(lastConfirmedPaidOn), EVERY_DAYS);
+  if (!lastPaidOn) return upcoming;
+  const following = addDays(payoutDateSettledBy(lastPaidOn), EVERY_DAYS);
   return following > upcoming ? following : upcoming;
 }

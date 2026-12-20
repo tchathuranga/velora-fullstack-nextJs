@@ -4,8 +4,7 @@ import { Suspense, useState } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import clsx from "clsx";
-import { CaseDetails, CaseStatusBadge, DeadlineNotice, DetailRows } from "@/components/cases/CaseBits";
-import { MessageBubble } from "@/components/messages/MessageBubble";
+import { CaseConversation, CaseDetails, CaseStatusBadge, DeadlineNotice, DetailRows } from "@/components/cases/CaseBits";
 import { Button } from "@/components/ui/Button";
 import { Modal } from "@/components/ui/Modal";
 import { PageLoader } from "@/components/ui/PageLoader";
@@ -50,7 +49,7 @@ function AdminCaseDetail({ id }: { id: string }) {
         <h2 className="text-xl font-bold text-slate-900">{c.id}</h2>
         <CaseStatusBadge c={c} />
       </div>
-      <DeadlineNotice c={c} />
+      <DeadlineNotice c={c} viewer="admin" />
       {paymentUnchecked(c) && (
         <p className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm font-medium text-amber-800">
           This payment is not marked as received. Check the bank account and the buyer&apos;s receipt first: issue the refund only if the money
@@ -61,7 +60,7 @@ function AdminCaseDetail({ id }: { id: string }) {
       <div className="flex flex-wrap gap-2">
         {c.status === "awaiting_admin_refund" && (
           <Button disabled={busy} onClick={() => run({ action: "refund_issued" })}>
-            Issue refund ({formatCurrency(refundTotal)})
+            {c.kind === "return" ? "Refund Issued" : "Issue refund"} ({formatCurrency(refundTotal)})
           </Button>
         )}
         {paymentUnchecked(c) && (
@@ -71,7 +70,7 @@ function AdminCaseDetail({ id }: { id: string }) {
         )}
         {c.escalated && (
           <Button disabled={busy} onClick={() => run({ action: "approve" })}>
-            {c.kind === "return" ? "Accept return (seller did not respond)" : "Issue refund (seller did not respond)"}
+            {c.kind === "return" ? "Issue refund" : "Issue refund (seller did not respond)"}
           </Button>
         )}
         {c.escalated && c.kind === "cancel" && (
@@ -86,7 +85,18 @@ function AdminCaseDetail({ id }: { id: string }) {
           <Button variant="outline">Message to seller</Button>
         </Link>
       </div>
+      {c.kind === "return" && c.escalated && (
+        <p className="text-sm text-slate-700">
+          Issue refund asks the buyer to send the package back and give their bank details. You pay the refund after that.
+        </p>
+      )}
+      {c.kind === "return" && c.status === "awaiting_admin_refund" && (
+        <p className="text-sm text-slate-700">Pay the buyer&apos;s bank account first, then click Refund Issued.</p>
+      )}
       {error && <p className="text-sm text-[var(--color-danger)]">{error}</p>}
+      {c.kind === "return" && c.approvedBy === "seller" && !c.escalated && c.status !== "cancelled" && (
+        <p className="rounded-lg bg-green-50 px-3 py-2 text-sm font-medium text-[var(--color-success)]">Seller has resolved the buyer return case.</p>
+      )}
 
       {c.bankDetails && (
         <div className="rounded-lg border border-[var(--color-border)] p-4">
@@ -113,23 +123,7 @@ function AdminCaseDetail({ id }: { id: string }) {
 
       <CaseDetails c={c} viewer="admin" />
 
-      <div>
-        <h3 className="section-title mb-2">Buyer and seller conversation</h3>
-        {c.conversation && c.conversation.length > 0 ? (
-          <div className="max-h-96 space-y-3 overflow-y-auto rounded-lg border border-[var(--color-border)] p-4">
-            {c.conversation.map((m) => (
-              <div key={m.id}>
-                <p className={clsx("mb-0.5 text-[10px] uppercase tracking-wide text-[var(--color-muted)]", m.sender === "buyer" ? "text-right" : "")}>
-                  {m.sender === "buyer" ? c.buyerUsername : c.storeName}
-                </p>
-                <MessageBubble message={m} own={m.sender === "buyer"} viewerRole="admin" />
-              </div>
-            ))}
-          </div>
-        ) : (
-          <p className="text-sm text-[var(--color-muted)]">No messages between the buyer and the seller since this request was opened.</p>
-        )}
-      </div>
+      <CaseConversation c={c} viewer="admin" />
 
       <Modal open={rejecting} onClose={() => setRejecting(false)} title="Reject this cancellation?">
         <form

@@ -4,16 +4,13 @@ import Image from "next/image";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
-import clsx from "clsx";
 import { skipToken } from "@reduxjs/toolkit/query";
 import { useUnreadMessages } from "@/lib/useUnreadMessages";
-import { formatDate } from "@/lib/utils";
-import { useGetNotificationsQuery, useMarkNotificationsReadMutation } from "@/Redux/api";
+import { useGetNotificationsQuery } from "@/Redux/api";
 import {
   Search,
   ShoppingCart,
   Heart,
-  Bell,
   User,
   Menu,
   X,
@@ -29,6 +26,7 @@ import {
 import { Dropdown } from "@/components/ui/Dropdown";
 import { Button } from "@/components/ui/Button";
 import { CategoryMenu } from "@/components/layout/CategoryMenu";
+import { CountBadge, NotificationBell } from "@/components/layout/NotificationBell";
 import { useAuth } from "@/context/AuthContext";
 import { useCart } from "@/context/CartContext";
 import { useWishlist } from "@/context/WishlistContext";
@@ -45,12 +43,7 @@ export function Header() {
   const query = useAppSelector((state) => state.header.query);
 
   const unread = useUnreadMessages();
-  const { data: bell } = useGetNotificationsQuery(role === "guest" || role === "admin" ? skipToken : undefined, {
-    pollingInterval: 15_000,
-  });
-  const [markRead] = useMarkNotificationsReadMutation();
-  const notifications = bell?.notifications ?? [];
-  const unreadCount = bell?.unreadCount ?? 0;
+  const { data: bell } = useGetNotificationsQuery(role === "guest" ? skipToken : undefined, { pollingInterval: 15_000 });
   const [toast, setToast] = useState<{ title: string; body: string; link: string } | null>(null);
   const prevUnread = useRef<number | null>(null);
 
@@ -120,55 +113,7 @@ export function Header() {
             <ShoppingCart size={20} />
           </IconLink>
 
-          <Dropdown
-            panelClassName="max-sm:fixed max-sm:inset-x-3 max-sm:mt-0 max-sm:min-w-0"
-            trigger={() => (
-              <span className="relative flex h-9 w-9 items-center justify-center rounded-lg text-slate-600 hover:bg-slate-100">
-                <Bell size={20} />
-                <CountBadge count={unreadCount} />
-              </span>
-            )}
-          >
-            {(close) =>
-              role === "guest" ? (
-                <div className="w-64 px-4 py-3 text-sm text-slate-500">Log in to see your notifications.</div>
-              ) : notifications.length === 0 ? (
-                <div className="px-4 py-3 text-sm text-slate-500">No notifications yet.</div>
-              ) : (
-                <div className="w-full sm:w-80">
-                  {unreadCount > 0 && (
-                    <button
-                      type="button"
-                      onClick={() => markRead()}
-                      className="block w-full border-b border-[var(--color-border)] px-4 py-2 text-right text-xs font-medium text-[var(--color-primary)] hover:bg-slate-50"
-                    >
-                      Mark all as read
-                    </button>
-                  )}
-                  <ul className="max-h-96 divide-y divide-[var(--color-border)] overflow-y-auto">
-                    {notifications.map((n) => (
-                      <li key={n.id}>
-                        <Link
-                          href={n.link || "#"}
-                          onClick={() => {
-                            if (!n.read) markRead([n.id]);
-                            close();
-                          }}
-                          className={clsx("block px-4 py-2 text-sm hover:bg-slate-50", !n.read && "bg-[var(--color-primary-light)]")}
-                        >
-                          <span className="flex items-baseline justify-between gap-2">
-                            <span className={clsx("min-w-0 flex-1 text-slate-800", n.read ? "font-medium" : "font-semibold")}>{n.title}</span>
-                            <span className="shrink-0 text-xs text-slate-400">{formatDate(n.createdAt)}</span>
-                          </span>
-                          {n.body && <span className="block truncate text-slate-500">{n.body}</span>}
-                        </Link>
-                      </li>
-                    ))}
-                  </ul>
-                </div>
-              )
-            }
-          </Dropdown>
+          <NotificationBell />
 
           {role === "guest" ? (
             <div className="hidden items-center gap-2 sm:flex">
@@ -345,15 +290,6 @@ function IconLink({
         </span>
       )}
     </Link>
-  );
-}
-
-function CountBadge({ count }: { count: number }) {
-  if (count <= 0) return null;
-  return (
-    <span className="absolute -right-1 -top-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-[var(--color-accent)] px-1 text-[10px] font-semibold text-white">
-      {count > 99 ? "99+" : count}
-    </span>
   );
 }
 

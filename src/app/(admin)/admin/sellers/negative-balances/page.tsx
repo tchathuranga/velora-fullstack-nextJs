@@ -5,17 +5,21 @@ import Link from "next/link";
 import clsx from "clsx";
 import { getErrorMessage, useBalanceActionMutation, useGetNegativeBalancesQuery } from "@/Redux/api";
 import { Button } from "@/components/ui/Button";
+import { Modal } from "@/components/ui/Modal";
 import { PageLoader } from "@/components/ui/PageLoader";
 import { formatCurrency, formatDate } from "@/lib/utils";
 
 /**
- * Sellers whose available funds are negative (COD fees above their bank-transfer earnings). They have 7 days to pay;
- * after that an admin can limit their selling. "Received Negative Balance" clears it once the payment has arrived.
+ * Sellers whose available funds are negative (COD fees and refunds above their bank-transfer earnings). They have 7 days to
+ * pay; after that an admin can limit their selling. "Received Negative Balance" clears it once the payment has arrived, and
+ * only then can limited selling be reactivated.
  */
 export default function NegativeBalancesPage() {
   const { data, isLoading } = useGetNegativeBalancesQuery();
   const [act, { isLoading: busy }] = useBalanceActionMutation();
   const [error, setError] = useState("");
+  // Clearing a balance can't be undone, so the admin confirms that the money arrived.
+  const [settlingId, setSettlingId] = useState<string | null>(null);
 
   const run = (storeId: string, action: "settled" | "limit" | "reactivate") =>
     act({ storeId, action })
@@ -24,6 +28,7 @@ export default function NegativeBalancesPage() {
       .catch((err) => setError(getErrorMessage(err)));
 
   if (isLoading || !data) return <PageLoader />;
+  const settling = data.outstanding.find((r) => r.storeId === settlingId && r.amount < 0);
 
   return (
     <div className="container-page space-y-6 py-8">
@@ -81,12 +86,12 @@ export default function NegativeBalancesPage() {
                 <td className="px-3 py-2">
                   <div className="flex flex-wrap gap-2">
                     {r.amount < 0 && (
-                      <Button size="sm" disabled={busy} onClick={() => run(r.storeId, "settled")}>
+                      <Button size="sm" disabled={busy} onClick={() => setSettlingId(r.storeId)}>
                         Received Negative Balance
                       </Button>
                     )}
                     {r.sellingLimited ? (
-                      <Button size="sm" variant="outline" disabled={busy} onClick={() => run(r.storeId, "reactivate")}>
+                      <Button size="sm" variant="outline" disabled={busy || r.amount < 0} title={r.amount < 0 ? "Available once the negative balance is settled" : undefined} onClick={() => run(r.storeId, "reactivate")}>
                         Reactivate Selling
                       </Button>
                     ) : (
@@ -122,6 +127,32 @@ export default function NegativeBalancesPage() {
           </ul>
         )}
       </section>
+
+      {settling && (
+        <Modal open onClose={() => setSettlingId(null)} title="Received Negative Balance">
+          <p className="text-sm text-slate-700">
+            {settling.storeName} · {settling.sellerName} · <strong>{formatCurrency(-settling.amount)}</strong>
+          </p>
+          <p className="mt-2 text-sm text-slate-700">
+            Only confirm this after checking that the payment has reached won.lk&apos;s bank account. The seller&apos;s balance becomes {formatCurrency(0)} and is
+            marked as settled. This can&apos;t be undone.
+          </p>
+          <div className="mt-5 flex justify-end gap-3">
+            <Button variant="outline" onClick={() => setSettlingId(null)}>
+              Cancel
+            </Button>
+            <Button
+              disabled={busy}
+              onClick={() => {
+                setSettlingId(null);
+                run(settling.storeId, "settled");
+              }}
+            >
+              Payment received
+            </Button>
+          </div>
+        </Modal>
+      )}
     </div>
   );
 }

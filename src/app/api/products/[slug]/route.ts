@@ -1,7 +1,8 @@
 import { getSession, requireSeller } from "@/server/auth";
 import { queryOne, withTransaction } from "@/server/db";
 import { forbidden, notFound, ok, parseBody, route } from "@/server/http";
-import { PRODUCT_COLUMNS, assertListingImages, assertSubcategoryMatches, existingListingImages, productValues, saveVariations } from "@/server/products";
+import { PRODUCT_COLUMNS, assertListingImages, assertCategoryMatches, existingListingImages, productValues, saveVariations } from "@/server/products";
+import { sanitizeDescription } from "@/server/html";
 import { ProductRow, productSelect, toProduct } from "@/server/serializers";
 import { createProductSchema } from "@/server/validation";
 
@@ -25,7 +26,8 @@ export const GET = route(async (req, ctx: RouteContext<"/api/products/[slug]">) 
     const canSee = session && (session.role === "admin" || session.userId === row.owner_id);
     if (!canSee) throw notFound("Product not found.");
   }
-  return ok(toProduct(row));
+  // Listings saved before descriptions were cleaned on the way in are cleaned here, as the page shows this as HTML.
+  return ok(toProduct({ ...row, description: sanitizeDescription(row.description) }));
 });
 
 /** The owning seller edits any of their listings (active or ended) — including restocking an out-of-stock one. */
@@ -33,7 +35,7 @@ export const PATCH = route(async (req, ctx: RouteContext<"/api/products/[slug]">
   const session = await requireSeller(req);
   const { slug } = await ctx.params;
   const input = await parseBody(req, createProductSchema);
-  await assertSubcategoryMatches(input);
+  await assertCategoryMatches(input);
 
   const existing = await queryOne<{ id: string; store_id: string }>("SELECT id, store_id FROM products WHERE slug = $1", [slug]);
   if (!existing) throw notFound("Product not found.");

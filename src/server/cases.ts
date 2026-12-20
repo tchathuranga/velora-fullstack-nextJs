@@ -16,7 +16,8 @@ import type { Session } from "./auth";
 import { decryptBankDetails, encryptBankDetails } from "./crypto";
 import { query, queryOne, withTransaction } from "./db";
 import { badRequest, conflict, forbidden, notFound } from "./http";
-import { notify } from "./notifications";
+import { notify, notifyAdmins } from "./notifications";
+import { balanceChanged } from "./payments";
 import { PAYMENT_OVERDUE_SQL, RECEIPT_SENT_SQL } from "./serializers";
 import { sendWonMessage } from "./support";
 import type { CaseActionInput } from "./validation";
@@ -33,12 +34,16 @@ import type { z } from "zod";
  *           A bank transfer that may have been paid (receipt sent, not marked as received yet) takes the refund route; the
  *           admin then either pays the refund or closes the request with "payment not received".
  *   refund  open → seller messages the buyer → awaiting_buyer → buyer continues → open (seller can only refund)
+ *                                                            → buyer writes back in the chat → open (seller can answer again)
  *                                                            → buyer received it / no reply in 48 h → closed
  *               → seller issues the refund → awaiting_bank_details → awaiting_admin_refund → completed
- *               → no answer in 3 days → won.lk approves
+ *               → no answer in 3 days → won.lk approves; the seller can then only refund
+ *           Before applying, the buyer can ask the seller about the package (an enquiry, kept on the order line).
  *   return  open → seller accepts → awaiting_return_shipment → awaiting_bank_details → awaiting_admin_refund → completed
  *               → seller re-arranges → rearranging → seller uploads the new tracking → completed
- *               → no answer in 3 days → won.lk approves;   the buyer may cancel it any time before it completes
+ *               → no answer in 3 days → won.lk approves; the seller can then only accept it
+ *               → re-arranged package not sent by its dispatch date → won.lk can approve the refund instead
+ *           The buyer may cancel it any time before it completes. Admins are notified when one is opened or cancelled.
  *
  * While a case is active its payment line is "On hold" (left out of the seller's available funds).
  */
@@ -68,6 +73,7 @@ interface CaseRow {
   seller_deadline: Date | null;
   buyer_deadline: Date | null;
   buyer_continued: boolean;
+  seller_messaged: boolean;
   return_tracking_number: string | null;
   return_courier_name: string | null;
   return_cost: number | null;
@@ -85,6 +91,7 @@ interface CaseRow {
   store_full_name: string;
   business_name: string;
   store_address: string;
+  store_city: string;
   store_telephone: string;
   buyer_username: string;
   product_id: string | null;
@@ -96,17 +103,25 @@ interface CaseRow {
   tracking_number: string | null;
   courier_name: string | null;
   payment_received: boolean;
+  handling_days_min: number | null;
+  handling_days_max: number | null;
 }
+
+/** The seller has written to the buyer about case `c` with "Message to buyer". */
+const SELLER_MESSAGED_SQL = `EXISTS (SELECT 1 FROM conversations mcv JOIN messages mm ON mm.conversation_id = mcv.id
+     WHERE mcv.kind = 'store' AND mcv.buyer_id = c.buyer_id AND mcv.store_id = c.store_id AND mm.case_id = c.id AND mm.sender = 'seller')`;
 
 const CASE_SELECT = `
   c.*, to_char(c.dispatch_by, 'YYYY-MM-DD') AS dispatch_by_text,
   s.store_name, s.slug AS store_slug, s.owner_id, s.full_name AS store_full_name, s.business_name,
-  s.address AS store_address, s.telephone AS store_telephone,
+  s.address AS store_address, s.city AS store_city, s.telephone AS store_telephone,
   u.username AS buyer_username,
   oi.product_id, p.slug AS product_slug, oi.title, oi.icon, oi.quantity,
   to_char(oi.estimated_delivery, 'YYYY-MM-DD') AS estimated_delivery,
+  p.handling_days_min, p.handling_days_max,
   sh.tracking_number, sh.courier_name,
-  (c.payment_method = 'cod' OR COALESCE(t.confirmed, false)) AS payment_received
+  (c.payment_method = 'cod' OR COALESCE(t.confirmed, false)) AS payment_received,
+  ${SELLER_MESSAGED_SQL} AS seller_messaged
   FROM order_cases c
   JOIN stores s ON s.id = c.store_id
   JOIN users u ON u.id = c.buyer_id
@@ -131,9 +146,13 @@ function adminBankDetails(row: CaseRow): Pick<OrderCase, "bankDetails" | "bankDe
   }
 }
 
+/** The seller missed their deadline (no answer in time, or a re-arranged package not sent by its dispatch date): won.lk can step in. */
+const isEscalated = (c: CaseRow) =>
+  (c.status === "open" && c.seller_deadline !== null && c.seller_deadline < new Date()) ||
+  (c.status === "rearranging" && c.dispatch_by_text !== null && c.dispatch_by_text < todayInColombo());
+
 function toCase(row: CaseRow, viewer: Viewer): OrderCase {
   const total = row.item_amount + row.shipping_cost;
-  const escalated = row.status === "open" && row.seller_deadline !== null && row.seller_deadline < new Date();
   const showReturnAddress = row.kind === "return" && row.approved_by !== null && RETURN_ADDRESS_STATES.includes(row.status) && viewer !== "seller";
   return {
     id: row.id,
@@ -164,10 +183,11 @@ function toCase(row: CaseRow, viewer: Viewer): OrderCase {
     ...(row.buyer_requirement ? { buyerRequirement: row.buyer_requirement } : {}),
     ...(row.refund_method ? { refundMethod: row.refund_method } : {}),
     ...(row.approved_by ? { approvedBy: row.approved_by } : {}),
-    escalated,
+    escalated: isEscalated(row),
     ...(row.seller_deadline ? { sellerDeadline: row.seller_deadline.toISOString() } : {}),
     ...(row.buyer_deadline ? { buyerDeadline: row.buyer_deadline.toISOString() } : {}),
     buyerContinued: row.buyer_continued,
+    sellerMessaged: row.seller_messaged,
     ...(row.tracking_number ? { trackingNumber: row.tracking_number } : {}),
     ...(row.courier_name ? { courierName: row.courier_name } : {}),
     ...(row.estimated_delivery ? { estimatedDelivery: row.estimated_delivery } : {}),
@@ -177,6 +197,7 @@ function toCase(row: CaseRow, viewer: Viewer): OrderCase {
     ...(row.seller_tracking_number ? { sellerTrackingNumber: row.seller_tracking_number } : {}),
     ...(row.seller_courier_name ? { sellerCourierName: row.seller_courier_name } : {}),
     ...(row.dispatch_by_text ? { dispatchBy: row.dispatch_by_text } : {}),
+    ...(row.handling_days_max ? { handlingDays: { min: row.handling_days_min ?? 0, max: row.handling_days_max } } : {}),
     hasBankDetails: row.bank_details_enc !== null,
     ...(viewer === "admin" ? adminBankDetails(row) : {}),
     ...(row.refund_amount !== null ? { refundAmount: row.refund_amount } : {}),
@@ -186,6 +207,7 @@ function toCase(row: CaseRow, viewer: Viewer): OrderCase {
             fullName: row.store_full_name,
             businessName: row.business_name,
             address: row.store_address,
+            city: row.store_city,
             telephone: row.store_telephone,
           },
         }
@@ -229,14 +251,14 @@ export async function listCases(session: Session, as: Viewer, kind?: CaseKind): 
   return rows.map((r) => toCase(r, as));
 }
 
-/** One case, as the caller is allowed to see it. Admins also get the buyer–seller messages about it. */
+/** One case, as the caller is allowed to see it. Admins and the seller also get the buyer–seller messages about it. */
 export async function getCase(session: Session, id: string): Promise<OrderCase> {
   const row = await queryOne<CaseRow>(`SELECT ${CASE_SELECT} WHERE c.id = $1`, [id.toUpperCase()]);
   if (!row) throw notFound("Request not found.");
   const viewer = viewerOf(session, row);
   if (!viewer) throw notFound("Request not found.");
   const result = toCase(row, viewer);
-  if (viewer === "admin") {
+  if (viewer !== "buyer") {
     const messages = await query<Message & { timestamp: Date }>(
       `SELECT m.id, m.sender, m.text, m.images, m.created_at AS timestamp
          FROM messages m JOIN conversations cv ON cv.id = m.conversation_id AND cv.kind = 'store'
@@ -256,8 +278,8 @@ async function lockCase(db: Db, id: string): Promise<CaseRow> {
   return full[0];
 }
 
-const caseLink = (viewer: "buyer" | "seller", c: Pick<CaseRow, "id" | "kind">) =>
-  viewer === "buyer" ? `/account/cases/${c.id}` : `/seller/cases?kind=${c.kind}&id=${c.id}`;
+const caseLink = (viewer: Viewer, c: Pick<CaseRow, "id" | "kind">) =>
+  viewer === "buyer" ? `/account/cases/${c.id}` : `/${viewer}/cases?kind=${c.kind}&id=${c.id}`;
 
 /** A message in won.lk's letter style. */
 const letter = (to: "Buyer" | "Seller", ...paragraphs: string[]) =>
@@ -265,21 +287,27 @@ const letter = (to: "Buyer" | "Seller", ...paragraphs: string[]) =>
 
 const manageLabel = (kind: CaseKind) => (kind === "cancel" ? "Manage Cancel Requests" : "Manage Return and Refund");
 
-/** Opens a buyer–store chat (if needed) and posts a line linking it to the case, so both sides see what it is about. */
-async function linkChat(db: Db, c: CaseRow, sender: "buyer" | "seller", text: string): Promise<string> {
+/** The buyer–store chat, created on first use. */
+async function storeChat(db: Db, buyerId: string, storeId: string): Promise<string> {
   const { rows } = await db.query<{ id: string }>(
     `INSERT INTO conversations (buyer_id, store_id, kind) VALUES ($1, $2, 'store')
      ON CONFLICT (buyer_id, store_id) DO UPDATE SET buyer_id = EXCLUDED.buyer_id RETURNING id`,
-    [c.buyer_id, c.store_id],
+    [buyerId, storeId],
   );
+  return rows[0].id;
+}
+
+/** Opens a buyer–store chat (if needed) and posts a line linking it to the case, so both sides see what it is about. */
+async function linkChat(db: Db, c: CaseRow, sender: "buyer" | "seller", text: string): Promise<string> {
+  const chatId = await storeChat(db, c.buyer_id, c.store_id);
   await db.query("INSERT INTO messages (conversation_id, sender, text, order_id, case_id) VALUES ($1, $2, $3, $4, $5)", [
-    rows[0].id,
+    chatId,
     sender,
     text,
     c.order_id,
     c.id,
   ]);
-  return rows[0].id;
+  return chatId;
 }
 
 // ───────────────────────── Opening a case ─────────────────────────
@@ -301,43 +329,145 @@ interface ItemRow {
   fee_amount: number | null;
 }
 
+type PreviousCase = { kind: CaseKind; status: CaseStatus; resolution: string | null };
+
+/** Locks one of the buyer's own order lines, which must be free for a new request. */
+async function lockItem(db: Db, session: Session, orderItemId: string): Promise<{ item: ItemRow; previous: PreviousCase[] }> {
+  const { rows } = await db.query<ItemRow>(
+    `SELECT oi.id, oi.order_id, oi.store_id, o.buyer_id, o.payment_method, oi.title, oi.price, oi.quantity, oi.shipping_cost,
+            to_char(oi.estimated_delivery, 'YYYY-MM-DD') AS estimated_delivery, oi.cancelled_at, oi.received_confirmed_at,
+            EXISTS (SELECT 1 FROM shipments sh WHERE sh.order_item_id = oi.id) AS shipped,
+            (o.payment_method = 'cod' OR COALESCE(t.confirmed, false)) AS paid, t.fee_amount
+       FROM order_items oi JOIN orders o ON o.id = oi.order_id
+       LEFT JOIN seller_transactions t ON t.order_item_id = oi.id
+      WHERE oi.id = $1
+        FOR UPDATE OF oi`,
+    [orderItemId],
+  );
+  const item = rows[0];
+  if (!item || item.buyer_id !== session.userId) throw notFound("Order item not found.");
+  if (item.cancelled_at) throw conflict("This item has already been cancelled.");
+
+  const { rows: previous } = await db.query<PreviousCase>(
+    "SELECT kind, status, resolution FROM order_cases WHERE order_item_id = $1",
+    [item.id],
+  );
+  if (previous.some(isActiveCase)) throw conflict("There is already an open request for this item.");
+  // One refund per item: a completed refund or return refund rules out any further request.
+  if (previous.some((p) => p.resolution === "refunded")) throw conflict("This item has already been refunded.");
+  return { item, previous };
+}
+
+/** "I haven't received the package yet": a paid bank transfer whose estimated delivery date has passed, asked about once. */
+function needNotReceived(item: ItemRow, previous: PreviousCase[]) {
+  if (item.payment_method !== "bank_transfer") throw badRequest("Refunds for items not received are for bank-transfer orders. Use Report Purchase instead.");
+  if (!item.paid) throw conflict("won.lk has not received your payment for this order yet.");
+  if (item.estimated_delivery === null || todayInColombo() <= item.estimated_delivery) {
+    throw conflict("You can request a refund once the estimated delivery date has passed.");
+  }
+  if (item.received_confirmed_at) throw conflict("You confirmed you received this package, so a refund can't be requested for it.");
+  if (previous.some((p) => p.kind === "refund")) throw conflict("A refund was already requested for this item.");
+}
+
+/**
+ * "Message to seller" about a package that hasn't arrived, before applying for a refund. The chat then offers "Apply for a
+ * refund" and "I received the package" until the buyer chooses one. Returns the chat.
+ */
+export async function startEnquiry(session: Session, orderId: string, orderItemId: string): Promise<string> {
+  return withTransaction(async (db) => {
+    const { item, previous } = await lockItem(db, session, orderItemId);
+    if (item.order_id !== orderId) throw notFound("Order item not found.");
+    needNotReceived(item, previous);
+    await db.query("UPDATE order_items SET not_received_at = COALESCE(not_received_at, now()) WHERE id = $1", [item.id]);
+    return storeChat(db, session.userId, item.store_id);
+  });
+}
+
+/** The buyer has the package (they said so, or never answered the seller): no refund for a missing package any more. */
+const markReceived = (db: Db, orderItemId: string) =>
+  db.query(
+    `UPDATE order_items SET received_confirmed_at = COALESCE(received_confirmed_at, now()), not_received_at = NULL, not_received_reply_by = NULL
+      WHERE id = $1`,
+    [orderItemId],
+  );
+
+/**
+ * Called with every chat message between a buyer and a store, because writing counts as answering:
+ *  - the buyer wrote: they can no longer be taken as silent, and it is the seller's turn again (3 days, then won.lk steps in);
+ *  - the seller answered a discussion that is under way: the buyer has 2 days to write back or choose an option.
+ */
+export async function chatAnswered(db: Db, chat: { id: string; buyerId: string; storeId: string }, sender: "buyer" | "seller") {
+  const who = [chat.buyerId, chat.storeId];
+  if (sender === "buyer") {
+    await db.query(
+      `UPDATE order_cases SET status = 'open', buyer_deadline = NULL, seller_deadline = now() + make_interval(hours => $3)
+        WHERE buyer_id = $1 AND store_id = $2 AND kind = 'refund' AND status = 'awaiting_buyer'`,
+      [...who, SELLER_RESPONSE_HOURS.refund],
+    );
+    await db.query(
+      `UPDATE order_items oi SET not_received_reply_by = NULL FROM orders o
+        WHERE o.id = oi.order_id AND o.buyer_id = $1 AND oi.store_id = $2 AND oi.not_received_reply_by IS NOT NULL`,
+      who,
+    );
+    return;
+  }
+
+  // Once the seller's 3 days are over the case is won.lk's: writing to the buyer no longer takes it back.
+  const { rows: cases } = await db.query<{ id: string }>(
+    `UPDATE order_cases c SET status = 'awaiting_buyer', buyer_deadline = now() + make_interval(hours => $3)
+      WHERE c.buyer_id = $1 AND c.store_id = $2 AND c.kind = 'refund' AND c.status = 'open' AND NOT c.buyer_continued
+        AND c.seller_deadline >= now() AND ${SELLER_MESSAGED_SQL}
+      RETURNING c.id`,
+    [...who, BUYER_REPLY_HOURS],
+  );
+  for (const { id } of cases) {
+    await notify(
+      {
+        userId: chat.buyerId,
+        type: "refund",
+        title: "Please answer the seller within 2 days",
+        body: `${id}: if you don't, we will consider the package received.`,
+        link: caseLink("buyer", { id, kind: "refund" }),
+      },
+      db,
+    );
+  }
+
+  // Only a package that was sent can be taken as received, and only after the buyer actually asked about it.
+  const { rows: enquiries } = await db.query<{ order_id: string; title: string }>(
+    `UPDATE order_items oi SET not_received_reply_by = now() + make_interval(hours => $3) FROM orders o
+      WHERE o.id = oi.order_id AND o.buyer_id = $1 AND oi.store_id = $2 AND oi.not_received_at IS NOT NULL AND oi.not_received_reply_by IS NULL
+        AND oi.cancelled_at IS NULL AND EXISTS (SELECT 1 FROM shipments sh WHERE sh.order_item_id = oi.id)
+        AND EXISTS (SELECT 1 FROM messages m WHERE m.conversation_id = $4 AND m.sender = 'buyer' AND m.created_at >= oi.not_received_at)
+      RETURNING oi.order_id, oi.title`,
+    [...who, BUYER_REPLY_HOURS, chat.id],
+  );
+  for (const e of enquiries) {
+    await sendWonMessage(
+      { buyerId: chat.buyerId },
+      {
+        text: `The seller has answered your message about order ${e.order_id} ("${e.title}"). Please reply to the seller, or choose "Apply for a refund" or "I received the package" in the chat, within 2 days. If you don't answer by then, we will consider the package received.`,
+        action: { label: "Open the chat", href: `/account/messages?c=${chat.id}` },
+        orderId: e.order_id,
+      },
+      { type: "refund", title: "Please answer the seller within 2 days", body: `${e.order_id} · ${e.title}`, link: `/account/messages?c=${chat.id}` },
+      db,
+    );
+  }
+}
+
 export async function openCase(session: Session, input: z.infer<typeof openCaseSchema>): Promise<string> {
   if (session.role === "admin") throw forbidden("Admin accounts can't use buyer features.");
-  return withTransaction(async (db) => {
-    const { rows } = await db.query<ItemRow>(
-      `SELECT oi.id, oi.order_id, oi.store_id, o.buyer_id, o.payment_method, oi.title, oi.price, oi.quantity, oi.shipping_cost,
-              to_char(oi.estimated_delivery, 'YYYY-MM-DD') AS estimated_delivery, oi.cancelled_at, oi.received_confirmed_at,
-              EXISTS (SELECT 1 FROM shipments sh WHERE sh.order_item_id = oi.id) AS shipped,
-              (o.payment_method = 'cod' OR COALESCE(t.confirmed, false)) AS paid, t.fee_amount
-         FROM order_items oi JOIN orders o ON o.id = oi.order_id
-         LEFT JOIN seller_transactions t ON t.order_item_id = oi.id
-        WHERE oi.id = $1
-          FOR UPDATE OF oi`,
-      [input.orderItemId],
-    );
-    const item = rows[0];
-    if (!item || item.buyer_id !== session.userId) throw notFound("Order item not found.");
-    if (item.cancelled_at) throw conflict("This item has already been cancelled.");
-
-    const { rows: previous } = await db.query<{ kind: CaseKind; status: CaseStatus; resolution: string | null }>(
-      "SELECT kind, status, resolution FROM order_cases WHERE order_item_id = $1",
-      [item.id],
-    );
-    if (previous.some(isActiveCase)) throw conflict("There is already an open request for this item.");
-    // One refund per item: a completed refund or return refund rules out any further request.
-    if (previous.some((p) => p.resolution === "refunded")) throw conflict("This item has already been refunded.");
-
+  let storeId = "";
+  const caseId = await withTransaction(async (db) => {
+    const { item, previous } = await lockItem(db, session, input.orderItemId);
+    storeId = item.store_id;
     const today = todayInColombo();
-    const delivered = item.estimated_delivery !== null && today > item.estimated_delivery;
     if (input.kind === "cancel") {
       if (item.shipped) throw conflict("The seller has already shipped this item, so it can no longer be cancelled.");
       if (previous.some((p) => p.kind === "cancel")) throw conflict("A cancellation was already requested for this item.");
     } else if (input.kind === "refund") {
-      if (item.payment_method !== "bank_transfer") throw badRequest("Refunds for items not received are for bank-transfer orders. Use Report Purchase instead.");
-      if (!item.paid) throw conflict("won.lk has not received your payment for this order yet.");
-      if (!delivered) throw conflict("You can request a refund once the estimated delivery date has passed.");
-      if (item.received_confirmed_at) throw conflict("You confirmed you received this package, so a refund can't be requested for it.");
-      if (previous.some((p) => p.kind === "refund")) throw conflict("A refund was already requested for this item.");
+      needNotReceived(item, previous);
     } else {
       if (!item.shipped) throw conflict("This item hasn't been shipped yet. You can cancel the order instead.");
       if (!item.paid) throw conflict("won.lk has not received your payment for this order yet.");
@@ -379,6 +509,9 @@ export async function openCase(session: Session, input: z.infer<typeof openCaseS
       ],
     );
 
+    // The request takes over from asking the seller.
+    if (input.kind !== "cancel") await db.query("UPDATE order_items SET not_received_at = NULL, not_received_reply_by = NULL WHERE id = $1", [item.id]);
+
     const what = { cancel: "an order cancellation request", refund: "a refund request (item not received)", return: "a return request" }[input.kind];
     const window = input.kind === "cancel" ? "2 days (48 hours)" : "3 days";
     const c = { id, kind: input.kind };
@@ -415,8 +548,13 @@ export async function openCase(session: Session, input: z.infer<typeof openCaseS
       },
       db,
     );
+    if (input.kind === "return") {
+      await notifyAdmins({ type: "return", title: "New return request", body: `${id} · ${item.title}`, link: caseLink("admin", c) }, db);
+    }
     return id;
   });
+  await balanceChanged(storeId); // the payment is now on hold
+  return caseId;
 }
 
 // ───────────────────────── Money ─────────────────────────
@@ -441,6 +579,12 @@ async function cancelOrderItem(db: Db, orderItemId: string) {
       WHERE id = $1 AND NOT EXISTS (SELECT 1 FROM order_items x WHERE x.order_id = $1 AND x.cancelled_at IS NULL)`,
     [item.order_id],
   );
+}
+
+/** Whether the line was shipped, holding it so that it can't be shipped in the meantime. */
+async function lockShipped(db: Db, orderItemId: string): Promise<boolean> {
+  await db.query("SELECT 1 FROM order_items WHERE id = $1 FOR UPDATE", [orderItemId]);
+  return (await db.query("SELECT 1 FROM shipments WHERE order_item_id = $1", [orderItemId])).rows.length > 0;
 }
 
 interface TxRow {
@@ -543,13 +687,16 @@ async function approve(db: Db, c: CaseRow, by: "seller" | "admin"): Promise<bool
   await db.query("UPDATE order_cases SET approved_by = $2 WHERE id = $1", [c.id, by]);
 
   if (c.kind === "return") {
-    await db.query("UPDATE order_cases SET status = 'awaiting_return_shipment' WHERE id = $1", [c.id]);
+    await db.query("UPDATE order_cases SET status = 'awaiting_return_shipment', dispatch_by = NULL WHERE id = $1", [c.id]);
     await sendWonMessage(
       { buyerId: c.buyer_id },
       {
-        text: byWon
-          ? `The Won.lk team has accepted your return request ${c.id} for "${c.title}". Please click Apply for Return Refund to see where to send the package, add the return shipment details and apply for your full refund.`
-          : `The seller has accepted your return request ${c.id} for "${c.title}". Please click Apply for Return Refund to see where to send the package, add the return shipment details and apply for your full refund.`,
+        text: letter(
+          "Buyer",
+          `${byWon ? "The Won.lk team has" : "The seller has"} accepted your return request ${c.id} ("${c.title}") and agreed to issue a full refund.`,
+          'To proceed with your refund, please click the "Apply for Return Refund" button below to view the return details and complete the refund application.',
+          "Thank you for choosing Won.lk!",
+        ),
         action: { ...detailsLink, label: "Apply for Return Refund" },
         orderId: c.order_id,
         caseId: c.id,
@@ -595,7 +742,8 @@ async function approve(db: Db, c: CaseRow, by: "seller" | "admin"): Promise<bool
   }
 
   await db.query("UPDATE order_cases SET status = 'awaiting_bank_details' WHERE id = $1", [c.id]);
-  if (c.kind === "cancel") await cancelOrderItem(db, c.order_item_id); // nothing more ships; the refund follows
+  // Nothing more ships; the refund follows. A refunded package that was never sent is called off too (one that was sent stays as it is).
+  if (c.kind === "cancel" || !(await lockShipped(db, c.order_item_id))) await cancelOrderItem(db, c.order_item_id);
   const text =
     c.kind === "cancel"
       ? byWon
@@ -612,16 +760,25 @@ async function approve(db: Db, c: CaseRow, by: "seller" | "admin"): Promise<bool
             "Thank you for your cooperation.",
           )
       : byWon
-        ? `The Won.lk team has reviewed your refund request ${c.id} and approved a full refund. Please click View Refund Details and submit your bank details so we can send your refund.`
-        : `The seller has issued your refund for ${c.id}. Please click View Refund Details and submit your bank details so we can send your refund.`;
+        ? letter(
+            "Buyer",
+            `The Won.lk team has reviewed your refund request (${c.id}) and approved a full refund.`,
+            "To proceed with your refund, please click View Refund Details below or in your Buyer Overview and complete the refund application.",
+            "If you have any questions or need assistance, please feel free to contact us.",
+          )
+        : letter(
+            "Buyer",
+            `The seller has issued your refund (${c.id}).`,
+            "Please click View Refund Details below or in your Buyer Overview and submit your bank details so we can send your refund.",
+          );
   const label = c.kind === "cancel" ? (byWon ? "Order cancel details" : "See Order Cancellation Details") : "View Refund Details";
   await sendWonMessage(
     { buyerId: c.buyer_id },
     { text, action: { ...detailsLink, label }, orderId: c.order_id, caseId: c.id },
     {
       type: c.kind === "cancel" ? "cancellation" : "refund",
-      title: c.kind === "cancel" ? "Cancellation accepted" : "Refund approved",
-      body: "Submit your bank details to receive the refund.",
+      title: c.kind === "cancel" ? "Cancellation accepted" : byWon ? "The Won.lk team has approved your refund" : "The seller has issued your refund",
+      body: c.kind === "cancel" ? "Submit your bank details to receive the refund." : `${c.id}: submit your bank details to receive it.`,
       link: caseLink("buyer", c),
     },
     db,
@@ -701,6 +858,12 @@ async function sellerAction(db: Db, c: CaseRow, input: CaseActionInput): Promise
 
     case "message_buyer": {
       need(c.kind === "refund" && c.status === "open" && !c.buyer_continued, "You can only issue the refund for this request now.");
+      need(
+        c.seller_deadline === null || c.seller_deadline >= new Date(),
+        "The 3 days to respond have passed, so this request is now with the Won.lk Customer Support Team. You can still issue the refund.",
+      );
+      // A buyer who doesn't answer is taken to have the package, which can't be true of one that was never sent.
+      need(c.tracking_number !== null, "Add the tracking details to the order before messaging the buyer about this request, or issue the refund.");
       await db.query(
         "UPDATE order_cases SET status = 'awaiting_buyer', buyer_deadline = now() + make_interval(hours => $2) WHERE id = $1",
         [c.id, BUYER_REPLY_HOURS],
@@ -722,6 +885,10 @@ async function sellerAction(db: Db, c: CaseRow, input: CaseActionInput): Promise
 
     case "rearrange": {
       need(c.kind === "return" && c.status === "open", "Only an open return request can be re-arranged.");
+      need(
+        !isEscalated(c),
+        "The 3 days to respond have passed, so this request is now with the Won.lk Customer Support Team. You can still accept the return.",
+      );
       // Counted from today (not the order date): the listing's longest handling time.
       const { rows } = await db.query<{ days: number }>(
         "SELECT COALESCE(max(p.handling_days_max), 0) AS days FROM order_items oi LEFT JOIN products p ON p.id = oi.product_id WHERE oi.id = $1",
@@ -732,7 +899,13 @@ async function sellerAction(db: Db, c: CaseRow, input: CaseActionInput): Promise
       await sendWonMessage(
         { buyerId: c.buyer_id },
         {
-          text: `The seller will re-arrange your package for return request ${c.id} ("${c.title}"). Expected dispatch date: ${slashDate(dispatchBy)}.`,
+          text: letter(
+            "Buyer",
+            `The seller has decided to re-arrange your package for return request ${c.id} ("${c.title}") instead of processing a return refund.`,
+            `The seller will re-arrange the package and hand it over to the courier by ${slashDate(dispatchBy)}. This date is calculated from the seller's handling time. Once the package has been handed over, the seller will upload the new tracking details.`,
+            "To view the re-arrangement details and the new tracking details, click See Re-arrange Return below.",
+            "Thank you for your cooperation.",
+          ),
           action: { label: "See Re-arrange Return", href: caseLink("buyer", c) },
           orderId: c.order_id,
           caseId: c.id,
@@ -753,7 +926,12 @@ async function sellerAction(db: Db, c: CaseRow, input: CaseActionInput): Promise
       await sendWonMessage(
         { buyerId: c.buyer_id },
         {
-          text: `The seller has dispatched your re-arranged package for ${c.id} ("${c.title}").\nTracking number: ${input.trackingNumber}\nCourier: ${input.courierName}`,
+          text: letter(
+            "Buyer",
+            `Your re-arranged package for ${c.id} ("${c.title}") has been handed over to the courier.`,
+            `Tracking number: ${input.trackingNumber}\nCourier: ${input.courierName}`,
+            "Thank you for your patience.",
+          ),
           action: { label: "See Re-arrange Return", href: caseLink("buyer", c) },
           orderId: c.order_id,
           caseId: c.id,
@@ -779,10 +957,15 @@ async function buyerAction(db: Db, c: CaseRow, input: CaseActionInput): Promise<
 
   switch (input.action) {
     case "continue":
-      need(c.kind === "refund" && c.status === "awaiting_buyer", "This request is not waiting for your reply.");
+      need(
+        c.kind === "refund" && (c.status === "awaiting_buyer" || (c.status === "open" && c.seller_messaged && !c.buyer_continued)),
+        "This request is not waiting for your reply.",
+      );
+      // After a reply in the chat the seller's 3 days are already running, and continuing doesn't give them more.
       await db.query(
         `UPDATE order_cases SET status = 'open', buyer_continued = true, buyer_deadline = NULL,
-                                seller_deadline = now() + make_interval(hours => $2) WHERE id = $1`,
+                                seller_deadline = CASE WHEN status = 'open' THEN seller_deadline ELSE now() + make_interval(hours => $2) END
+          WHERE id = $1`,
         [c.id, SELLER_RESPONSE_HOURS.refund],
       );
       await toSeller(
@@ -794,7 +977,7 @@ async function buyerAction(db: Db, c: CaseRow, input: CaseActionInput): Promise<
     case "received":
       need(c.kind === "refund" && (c.status === "open" || c.status === "awaiting_buyer"), "This request can no longer be closed this way.");
       await db.query("UPDATE order_cases SET status = 'closed', resolution = 'buyer_received', closed_at = now() WHERE id = $1", [c.id]);
-      await db.query("UPDATE order_items SET received_confirmed_at = now() WHERE id = $1", [c.order_item_id]);
+      await markReceived(db, c.order_item_id);
       await toSeller(`Buyer (${c.buyer_username}) has received the package for ${c.id} ("${c.title}"). The request is closed.`, "Refund request closed");
       return {};
 
@@ -806,7 +989,7 @@ async function buyerAction(db: Db, c: CaseRow, input: CaseActionInput): Promise<
         [c.id, input.trackingNumber, input.courierName, input.returnCost],
       );
       await toSeller(
-        `Buyer (${c.buyer_username}) has sent the return package for ${c.id} ("${c.title}").\nTracking number: ${input.trackingNumber}\nCourier: ${input.courierName}`,
+        `Buyer (${c.buyer_username}) has sent the return package for ${c.id} ("${c.title}").\nTracking number: ${input.trackingNumber}\nCourier: ${input.courierName}\nPackage return cost: ${formatCurrency(input.returnCost)}`,
         "Return package sent",
       );
       return {};
@@ -823,6 +1006,7 @@ async function buyerAction(db: Db, c: CaseRow, input: CaseActionInput): Promise<
       need(c.kind === "return" && isActiveCase(c), "Only an open return request can be cancelled.");
       await db.query("UPDATE order_cases SET status = 'cancelled', resolution = 'buyer_cancelled', closed_at = now() WHERE id = $1", [c.id]);
       await toSeller(`Buyer (${c.buyer_username}) has cancelled return request ${c.id} ("${c.title}"). No further action is needed.`, "Return request cancelled");
+      await notifyAdmins({ type: "return", title: "Return request cancelled", body: `${c.id} · ${c.title}`, link: caseLink("admin", c) }, db);
       return {};
 
     default:
@@ -833,13 +1017,13 @@ async function buyerAction(db: Db, c: CaseRow, input: CaseActionInput): Promise<
 async function adminAction(db: Db, c: CaseRow, input: CaseActionInput, session: Session): Promise<{ conversationId?: string }> {
   switch (input.action) {
     case "approve": {
-      need(c.status === "open", "This request is not waiting for the seller.");
-      need(c.seller_deadline !== null && c.seller_deadline < new Date(), "The seller still has time to respond to this request.");
+      need(c.status === "open" || c.status === "rearranging", "This request is not waiting for the seller.");
+      need(isEscalated(c), "The seller still has time to respond to this request.");
       const refundFollows = await approve(db, c, "admin");
       await sendWonMessage(
         { storeId: c.store_id },
         {
-          text: `You did not respond to ${c.id} ("${c.title}") in time, so the Won.lk team has reviewed it and approved the buyer's request. ${
+          text: `You did not ${c.status === "rearranging" ? "send the re-arranged package for" : "respond to"} ${c.id} ("${c.title}") in time, so the Won.lk team has reviewed it and approved the buyer's request. ${
             refundFollows
               ? "The refund will be deducted from your funds."
               : "The order is cancelled, so please do not ship it. Nothing is deducted from your funds."
@@ -943,14 +1127,21 @@ async function adminAction(db: Db, c: CaseRow, input: CaseActionInput, session: 
         { buyerId: c.buyer_id },
         {
           text:
-            c.kind === "cancel"
+            c.kind !== "return"
               ? letter(
                   "Buyer",
                   `We have successfully processed a full refund of ${formatCurrency(amount)} for your order ${c.order_id} (${c.id}). Refund Completed.`,
                   "If you experience any issues with the refund or have not received it, please contact us within 48 hours.",
                   "Thank you for your patience and understanding.",
                 )
-              : `Your refund of ${formatCurrency(amount)} for ${c.id} ("${c.title}") has been sent to your bank account. Refund Completed.`,
+              : letter(
+                  "Buyer",
+                  `We have successfully processed a full refund for your order ${c.order_id} ("${c.title}"). Refund Completed.`,
+                  "Please refer to the refund reference details provided below for your records.",
+                  `Refund details\nReturn ID: ${c.id}\nBuyer name: ${adminBankDetails(c).bankDetails?.accountHolder ?? c.buyer_username}\nRefund amount: ${formatCurrency(amount)}`,
+                  "If you experience any issues with the refund process or have not received your refund, please contact us within 48 hours. We are always happy to assist you.",
+                  "Thank you for your patience and understanding.",
+                ),
           action: { label: "View Details", href: caseLink("buyer", c) },
           orderId: c.order_id,
           caseId: c.id,
@@ -980,14 +1171,18 @@ async function adminAction(db: Db, c: CaseRow, input: CaseActionInput, session: 
 
 /** Applies one step to a case, as whoever the caller is in it. */
 export async function caseAction(session: Session, id: string, input: CaseActionInput): Promise<{ conversationId?: string }> {
-  return withTransaction(async (db) => {
+  let storeId = "";
+  const result = await withTransaction(async (db) => {
     const c = await lockCase(db, id);
+    storeId = c.store_id;
     const viewer = viewerOf(session, c);
     if (!viewer) throw notFound("Request not found.");
     if (viewer === "admin") return adminAction(db, c, input, session);
     if (viewer === "seller") return sellerAction(db, c, input);
     return buyerAction(db, c, input);
   });
+  await balanceChanged(storeId);
+  return result;
 }
 
 // ───────────────────────── Unpaid bank transfers ─────────────────────────
@@ -1054,7 +1249,8 @@ const SWEEP_EVERY_MS = 30_000;
 /**
  * Applies the deadlines that change state (there is no job runner, so this runs at the start of busy requests, at most
  * every 30 seconds per server process):
- *  - a buyer who didn't answer the seller's message about a missing package within 2 days is taken to have received it;
+ *  - a buyer who didn't answer the seller's message about a missing package within 2 days is taken to have received it,
+ *    whether or not they had already applied for a refund;
  *  - bank-transfer order lines not paid within 2 days are cancelled, unless the buyer sent a receipt (an admin decides then).
  * Deadlines that only open an option (won.lk stepping in after the seller's deadline) are worked out when read.
  */
@@ -1066,11 +1262,11 @@ export async function runCaseSweeps({ force = false } = {}) {
     "SELECT id FROM order_cases WHERE kind = 'refund' AND status = 'awaiting_buyer' AND buyer_deadline < now()",
   );
   for (const { id } of silent) {
-    await withTransaction(async (db) => {
+    const storeId = await withTransaction(async (db) => {
       const c = await lockCase(db, id);
-      if (c.status !== "awaiting_buyer") return;
+      if (c.status !== "awaiting_buyer" || !c.buyer_deadline || c.buyer_deadline >= new Date()) return null; // answered just now
       await db.query("UPDATE order_cases SET status = 'closed', resolution = 'auto_closed', closed_at = now() WHERE id = $1", [c.id]);
-      await db.query("UPDATE order_items SET received_confirmed_at = now() WHERE id = $1", [c.order_item_id]);
+      await markReceived(db, c.order_item_id);
       await sendWonMessage(
         { buyerId: c.buyer_id },
         {
@@ -1082,6 +1278,37 @@ export async function runCaseSweeps({ force = false } = {}) {
         db,
       );
       await notify({ userId: c.owner_id, type: "refund", title: "Refund request closed", body: `${c.id}: the buyer did not reply.`, link: caseLink("seller", c) }, db);
+      return c.store_id;
+    });
+    if (storeId) await balanceChanged(storeId);
+  }
+
+  const unanswered = await query<{ id: string }>("SELECT id FROM order_items WHERE not_received_reply_by < now()");
+  for (const { id } of unanswered) {
+    await withTransaction(async (db) => {
+      const { rows } = await db.query<{ order_id: string; title: string; buyer_id: string; owner_id: string }>(
+        `SELECT oi.order_id, oi.title, o.buyer_id, s.owner_id
+           FROM order_items oi JOIN orders o ON o.id = oi.order_id JOIN stores s ON s.id = oi.store_id
+          WHERE oi.id = $1 AND oi.not_received_reply_by < now() AND oi.cancelled_at IS NULL
+            FOR UPDATE OF oi`,
+        [id],
+      );
+      const line = rows[0];
+      if (!line) return; // answered just now
+      await markReceived(db, id);
+      await sendWonMessage(
+        { buyerId: line.buyer_id },
+        {
+          text: `You did not reply to the seller about order ${line.order_id} ("${line.title}") within 2 days, so we consider the package received.`,
+          orderId: line.order_id,
+        },
+        { type: "refund", title: "Package considered received", body: `${line.order_id} · ${line.title}` },
+        db,
+      );
+      await notify(
+        { userId: line.owner_id, type: "refund", title: "Package considered received", body: `${line.order_id}: the buyer did not reply.`, link: `/seller/orders/${line.order_id}` },
+        db,
+      );
     });
   }
 

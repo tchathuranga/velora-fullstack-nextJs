@@ -33,6 +33,7 @@ import { VariationSummaryTable } from "@/components/seller/VariationSummaryTable
 import { useAuth } from "@/context/AuthContext";
 import { useCategories } from "@/context/CategoriesContext";
 import { getCategoryById } from "@/lib/data/categories";
+import { RETURN_WINDOW_DAYS } from "@/lib/cases";
 import { uploadImage } from "@/lib/upload";
 import { CreateProductInput, getErrorMessage, useCreateProductMutation, useUpdateProductMutation } from "@/Redux/api";
 import { VariationAttribute, PaymentMethod, Product } from "@/types";
@@ -324,7 +325,7 @@ export function ProductForm({ product }: { product?: Product }) {
             <Input
               label="Price"
               type="number"
-              min={0}
+              min={0.01}
               step="any"
               required
               value={price}
@@ -518,7 +519,7 @@ export function ProductForm({ product }: { product?: Product }) {
             className="mt-0.5 h-4 w-4 accent-[var(--color-primary)]"
           />
           <span>
-            Seller accepts returns within 30 days. <span className="text-[var(--color-danger)]">*</span>
+            Seller accepts returns within {RETURN_WINDOW_DAYS} days after the estimated delivery date. <span className="text-[var(--color-danger)]">*</span>
           </span>
         </label>
       </section>

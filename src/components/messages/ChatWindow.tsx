@@ -34,6 +34,7 @@ export function ChatWindow({
   initialDraft = "",
   inputPlaceholder,
   notice,
+  panel,
 }: {
   title: string;
   subtitle?: string;
@@ -50,6 +51,8 @@ export function ChatWindow({
   inputPlaceholder?: string;
   /** A note shown above the messages, e.g. "This seller is currently on vacation." */
   notice?: string;
+  /** Options shown above the messages, e.g. for an open refund request. */
+  panel?: React.ReactNode;
 }) {
   const [draft, setDraft] = useState(initialDraft);
   const [attachments, setAttachments] = useState<Attachment[]>([]);
@@ -62,6 +65,17 @@ export function ChatWindow({
   useEffect(() => {
     bottom.current?.scrollIntoView({ block: "end" });
   }, [messages.length]);
+
+  // The options panel can appear after the messages and shrink their area, which would hide the newest one again.
+  useEffect(() => {
+    const area = bottom.current?.parentElement;
+    if (!area) return;
+    const observer = new ResizeObserver(() => {
+      area.scrollTop = area.scrollHeight;
+    });
+    observer.observe(area);
+    return () => observer.disconnect();
+  }, []);
 
   // Release the preview URLs when the chat goes away.
   const previews = useRef<string[]>([]);
@@ -115,6 +129,7 @@ export function ChatWindow({
         {subtitle && <p className="text-xs text-[var(--color-muted)]">{subtitle}</p>}
       </div>
       {notice && <p className="border-b border-amber-200 bg-amber-50 px-5 py-2 text-xs font-medium text-amber-800">{notice}</p>}
+      {panel}
 
       <div className="flex-1 space-y-3 overflow-y-auto px-5 py-4">
         {messages.length === 0 ? (

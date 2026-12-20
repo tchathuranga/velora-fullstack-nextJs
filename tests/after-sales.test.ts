@@ -4,6 +4,7 @@ import { POST as balanceAction } from "@/app/api/admin/balances/[storeId]/route"
 import { GET as storePayments } from "@/app/api/admin/payments/[storeId]/route";
 import { POST as payout } from "@/app/api/admin/payouts/route";
 import { GET as adminReports } from "@/app/api/admin/reports/route";
+import { PATCH as reviewReport } from "@/app/api/admin/reports/[id]/route";
 import { PATCH as confirmTransaction } from "@/app/api/admin/transactions/[id]/route";
 import { POST as notReceived } from "@/app/api/admin/transactions/[id]/not-received/route";
 import { GET as listCases, POST as openCaseRoute } from "@/app/api/cases/route";
@@ -15,6 +16,7 @@ import { GET as followsList } from "@/app/api/follows/route";
 import { POST as placeOrder } from "@/app/api/orders/route";
 import { GET as getOrder } from "@/app/api/orders/[id]/route";
 import { PATCH as setShipment } from "@/app/api/orders/[id]/items/[itemId]/route";
+import { POST as enquire } from "@/app/api/orders/[id]/items/[itemId]/enquiry/route";
 import { POST as confirmReceived } from "@/app/api/orders/[id]/items/[itemId]/received/route";
 import { GET as listProducts, POST as createListing } from "@/app/api/products/route";
 import { GET as getProduct } from "@/app/api/products/[slug]/route";
@@ -25,6 +27,8 @@ import { DELETE as unfollow, GET as followState, PATCH as muteFollow, POST as fo
 import { PATCH as setVacation } from "@/app/api/stores/mine/vacation/route";
 import { GET as supportThreads, POST as openSupport } from "@/app/api/support/conversations/route";
 import { POST as sendSupportMessage } from "@/app/api/support/conversations/[id]/messages/route";
+import { hasReturnOrRefundOption } from "@/lib/cases";
+import { addDays, todayInColombo } from "@/lib/shipping";
 import { runCaseSweeps } from "@/server/cases";
 import { billing, call, createProduct, createStore, createUser, params, query, queryOne } from "./helpers/api";
 
@@ -532,6 +536,150 @@ describe("refund for an item not received", () => {
   });
 });
 
+describe("refund for an item not received: answering, deadlines and packages never sent", () => {
+  /** A paid bank-transfer order from its own seller and buyer, past the estimated delivery date. */
+  async function overdue({ shipped = true } = {}) {
+    const s = await newSeller();
+    const b = await createUser();
+    const order = await buy("bank_transfer", s.store, b);
+    await markPaid(order.txId);
+    if (shipped) await ship(s.user.cookie, order.orderId, order.itemId);
+    await deliveryPassed(order.itemId);
+    return { s, b, ...order };
+  }
+  const apply = async (b: User, itemId: string) => (await open({ kind: "refund", orderItemId: itemId, details: "Nothing arrived" }, b.cookie)).json.id as string;
+  const write = (cookie: string, conversationId: string, text: string) =>
+    call(sendMessage, "/api/conversations/x/messages", { method: "POST", cookie, body: { text, images: [] } }, params({ id: conversationId }));
+  const ask = (b: User, orderId: string, itemId: string) =>
+    call(enquire, "/api/orders/x/items/x/enquiry", { method: "POST", cookie: b.cookie }, params({ id: orderId, itemId }));
+  const itemOf = async (b: User, orderId: string) => (await call(getOrder, "/api/orders/x", { cookie: b.cookie }, params({ id: orderId }))).json.items[0];
+  const expire = (id: string, column: "buyer_deadline" | "seller_deadline") =>
+    query(`UPDATE order_cases SET ${column} = now() - interval '1 minute' WHERE id = $1 AND ${column} IS NOT NULL`, [id]);
+  const sweep = () => runCaseSweeps({ force: true });
+
+  it("a buyer who writes back in the chat is not closed as silent; the seller's next answer starts another 2 days", async () => {
+    const { s, b, itemId } = await overdue();
+    const id = await apply(b, itemId);
+    const chat = (await act(s.user.cookie, id, { action: "message_buyer" })).json.conversationId;
+    expect((await write(b.cookie, chat, "It still has not arrived")).status).toBe(201);
+    expect((await getCase(b.cookie, id)).json).toMatchObject({ status: "open", buyerContinued: false, sellerMessaged: true });
+    await expire(id, "buyer_deadline");
+    await sweep();
+    expect((await getCase(b.cookie, id)).json.status).toBe("open");
+
+    await write(s.user.cookie, chat, "The courier says Friday");
+    const waiting = (await getCase(b.cookie, id)).json;
+    expect(waiting.status).toBe("awaiting_buyer");
+    expect(Date.parse(waiting.buyerDeadline) - Date.now()).toBeGreaterThan(47 * 3600_000);
+    await expire(id, "buyer_deadline");
+    await sweep();
+    expect((await getCase(b.cookie, id)).json).toMatchObject({ status: "closed", resolution: "auto_closed" });
+  });
+
+  it("the buyer can still continue after writing back, which doesn't give the seller more time", async () => {
+    const { s, b, itemId } = await overdue();
+    const id = await apply(b, itemId);
+    expect((await act(b.cookie, id, { action: "continue" })).status).toBe(409); // the seller hasn't written yet
+    const chat = (await act(s.user.cookie, id, { action: "message_buyer" })).json.conversationId;
+    await write(b.cookie, chat, "No");
+    const deadline = (await getCase(b.cookie, id)).json.sellerDeadline;
+    expect((await act(b.cookie, id, { action: "continue" })).json).toMatchObject({ status: "open", buyerContinued: true, sellerDeadline: deadline });
+    await write(s.user.cookie, chat, "Please wait");
+    expect((await getCase(b.cookie, id)).json.status).toBe("open"); // only the refund is left
+  });
+
+  it("once the seller's 3 days are over, messaging the buyer no longer takes the case back from won.lk", async () => {
+    const { s, b, itemId } = await overdue();
+    const id = await apply(b, itemId);
+    const chat = (await act(s.user.cookie, id, { action: "message_buyer" })).json.conversationId;
+    await write(b.cookie, chat, "No");
+    await expire(id, "seller_deadline");
+    expect((await act(s.user.cookie, id, { action: "message_buyer" })).status).toBe(409);
+    await write(s.user.cookie, chat, "Please wait");
+    expect((await getCase(admin.cookie, id)).json).toMatchObject({ status: "open", escalated: true });
+    expect((await act(admin.cookie, id, { action: "approve" })).json).toMatchObject({ status: "awaiting_bank_details", approvedBy: "admin" });
+  });
+
+  it("refunding a package that was never sent calls the line off: stock back, no shipping; silence can't count as received", async () => {
+    const { s, b, orderId, itemId, product } = await overdue({ shipped: false });
+    const id = await apply(b, itemId);
+    expect((await act(s.user.cookie, id, { action: "message_buyer" })).status).toBe(409);
+    expect((await act(s.user.cookie, id, { action: "accept" })).json.status).toBe("awaiting_bank_details");
+    expect((await ship(s.user.cookie, orderId, itemId)).status).toBe(409);
+    await act(b.cookie, id, { action: "bank_details", bankDetails });
+    expect((await act(admin.cookie, id, { action: "refund_issued" })).json).toMatchObject({ status: "completed", resolution: "refunded" });
+    const stock = await queryOne<{ quantity: number }>("SELECT quantity FROM products WHERE id = $1", [product.id]);
+    expect(stock!.quantity).toBe(5);
+    expect((await queryOne<{ status: string }>("SELECT status FROM orders WHERE id = $1", [orderId]))!.status).toBe("cancelled");
+    expect((await txOf(itemId))!.status).toBe("refunded");
+  });
+
+  it("refunding a package that was sent doesn't put it back in stock, and tells the buyer who issued it", async () => {
+    const { s, b, orderId, itemId, product } = await overdue();
+    const id = await apply(b, itemId);
+    await act(s.user.cookie, id, { action: "accept" });
+    expect((await itemOf(b, orderId)).cancelledAt).toBeUndefined();
+    expect((await queryOne<{ quantity: number }>("SELECT quantity FROM products WHERE id = $1", [product.id]))!.quantity).toBe(4);
+    const bell = await query<{ title: string }>("SELECT title FROM notifications WHERE user_id = $1 AND type = 'refund'", [b.id]);
+    expect(bell.map((n) => n.title)).toEqual(["The seller has issued your refund"]);
+  });
+
+  it("the seller sees the conversation of their own request, the buyer's view doesn't repeat it", async () => {
+    const { s, b, itemId } = await overdue();
+    const id = await apply(b, itemId);
+    const chat = (await act(s.user.cookie, id, { action: "message_buyer" })).json.conversationId;
+    await write(b.cookie, chat, "Where is it?");
+    const seen = (await getCase(s.user.cookie, id)).json;
+    expect(seen.conversation.map((m: { text: string }) => m.text)).toContain("Where is it?");
+    expect(seen.bankDetails).toBeUndefined();
+    expect((await getCase(b.cookie, id)).json.conversation).toBeUndefined();
+  });
+
+  it("asking the seller before applying: only for a package that is due; silence after the answer means received", async () => {
+    const { s, b, orderId, itemId } = await overdue();
+    const stranger = await createUser();
+    expect((await ask(stranger, orderId, itemId)).status).toBe(404);
+    const early = await buy("bank_transfer", s.store, b);
+    await markPaid(early.txId);
+    expect((await ask(b, early.orderId, early.itemId)).status).toBe(409);
+    const cod = await buy("cod", s.store, b);
+    await deliveryPassed(cod.itemId);
+    expect((await ask(b, cod.orderId, cod.itemId)).status).toBe(400);
+
+    const chat = (await ask(b, orderId, itemId)).json.conversationId;
+    expect((await itemOf(b, orderId)).enquiry).toEqual({});
+    await write(s.user.cookie, chat, "Hello"); // the buyer hasn't asked anything yet
+    expect((await itemOf(b, orderId)).enquiry).toEqual({});
+    await write(b.cookie, chat, "Where is my package?");
+    await write(s.user.cookie, chat, "It was delivered on Monday");
+    expect((await itemOf(b, orderId)).enquiry.replyBy).toBeTruthy();
+
+    const late = () => query("UPDATE order_items SET not_received_reply_by = now() - interval '1 minute' WHERE id = $1 AND not_received_reply_by IS NOT NULL", [itemId]);
+    await write(b.cookie, chat, "No it wasn't");
+    await late();
+    await sweep();
+    expect((await itemOf(b, orderId)).receivedConfirmedAt).toBeUndefined(); // the buyer answered
+
+    await write(s.user.cookie, chat, "Please check again");
+    await late();
+    await sweep();
+    const item = await itemOf(b, orderId);
+    expect(item.receivedConfirmedAt).toBeTruthy();
+    expect(item.enquiry).toBeUndefined();
+    expect((await open({ kind: "refund", orderItemId: itemId, details: "x" }, b.cookie)).status).toBe(409);
+  });
+
+  it("asking the seller doesn't stop the buyer from applying, and a package never sent is never taken as received", async () => {
+    const { s, b, orderId, itemId } = await overdue({ shipped: false });
+    const chat = (await ask(b, orderId, itemId)).json.conversationId;
+    await write(b.cookie, chat, "Did you send it?");
+    await write(s.user.cookie, chat, "Soon");
+    expect((await itemOf(b, orderId)).enquiry).toEqual({});
+    await apply(b, itemId);
+    expect((await itemOf(b, orderId)).enquiry).toBeUndefined();
+  });
+});
+
 describe("returns", () => {
   const returnBody = (orderItemId: string, extra: object = {}) => ({
     kind: "return",
@@ -564,7 +712,7 @@ describe("returns", () => {
 
     expect((await overview(s.user.cookie)).balance.onHold).toBe(1200);
     expect((await act(s.user.cookie, id, { action: "accept" })).json.status).toBe("awaiting_return_shipment");
-    expect((await getCase(buyer.cookie, id)).json.returnAddress).toMatchObject({ businessName: "Shop Ltd" });
+    expect((await getCase(buyer.cookie, id)).json.returnAddress).toMatchObject({ businessName: "Shop Ltd", address: "Addr", city: "Kandy" });
     expect((await getCase(s.user.cookie, id)).json.returnAddress).toBeUndefined();
 
     const shipped = await act(buyer.cookie, id, { action: "return_shipment", trackingNumber: "RT1", courierName: "Post", returnCost: 150 });
@@ -572,6 +720,8 @@ describe("returns", () => {
     await act(buyer.cookie, id, { action: "bank_details", bankDetails });
     const done = await act(admin.cookie, id, { action: "refund_issued" });
     expect(done.json).toMatchObject({ status: "completed", refundAmount: 1350 });
+    const told = (await query<{ text: string }>("SELECT text FROM messages WHERE case_id = $1 AND sender = 'admin' AND text LIKE '%Refund details%'", [id]))[0];
+    expect(told.text).toContain("Buyer name: Jane Buyer\nRefund amount: Rs. 1,350");
 
     const after = await overview(s.user.cookie);
     expect(after.balance.onHold).toBe(0);
@@ -598,6 +748,83 @@ describe("returns", () => {
     expect((await act(buyer.cookie, id, { action: "cancel_request" })).json.status).toBe("cancelled");
     expect((await act(buyer.cookie, id, { action: "cancel_request" })).status).toBe(409);
     expect((await open(returnBody(itemId))).status).toBe(409); // closed for good
+  });
+
+  it("holds the full amount of a sale that was already paid out, without changing the available funds or that payout", async () => {
+    const s = await newSeller();
+    const { orderId, itemId, txId } = await buy("bank_transfer", s.store);
+    await markPaid(txId);
+    await ship(s.user.cookie, orderId, itemId);
+    await call(payout, "/api/admin/payouts", { method: "POST", cookie: admin.cookie, body: { storeId: s.store.id } });
+    expect((await overview(s.user.cookie)).balance).toMatchObject({ available: 0, onHold: 0 });
+
+    const id = (await open(returnBody(itemId))).json.id;
+    const held = await overview(s.user.cookie);
+    expect(held.balance).toMatchObject({ bankNet: 0, available: 0, onHold: 1200 });
+    expect(held.transactions).toHaveLength(1);
+    expect(held.transactions[0]).toMatchObject({ id: txId, onHold: true, caseId: id });
+    expect(held.pendingReceipts[0].transactions[0]).toMatchObject({ id: txId, onHold: false });
+    const adminView = await call(storePayments, `/api/admin/payments/${s.store.id}`, { cookie: admin.cookie }, params({ storeId: s.store.id }));
+    expect(adminView.json.balance.onHold).toBe(1200);
+
+    await act(buyer.cookie, id, { action: "cancel_request" });
+    const released = await overview(s.user.cookie);
+    expect(released.balance).toMatchObject({ available: 0, onHold: 0 });
+    expect(released.transactions).toHaveLength(0);
+  });
+
+  it("tells the admins when a return is opened and when the buyer cancels it", async () => {
+    const { orderId, itemId } = await buy("cod");
+    await ship(seller.cookie, orderId, itemId);
+    const id = (await open(returnBody(itemId))).json.id;
+    await act(buyer.cookie, id, { action: "cancel_request" });
+    const bell = await query<{ title: string; link: string }>(
+      "SELECT title, link FROM notifications WHERE user_id = $1 AND body LIKE $2 ORDER BY created_at",
+      [admin.id, `${id}%`],
+    );
+    const link = `/admin/cases?kind=return&id=${id}`;
+    expect(bell).toEqual([
+      { title: "New return request", link },
+      { title: "Return request cancelled", link },
+    ]);
+  });
+
+  it("can't be re-arranged once the seller's 3 days are over, only accepted", async () => {
+    const { orderId, itemId } = await buy("cod");
+    await ship(seller.cookie, orderId, itemId);
+    const id = (await open(returnBody(itemId))).json.id;
+    await query("UPDATE order_cases SET seller_deadline = now() - interval '1 minute' WHERE id = $1", [id]);
+    expect((await act(seller.cookie, id, { action: "rearrange" })).status).toBe(409);
+    expect((await act(seller.cookie, id, { action: "accept" })).json.status).toBe("awaiting_return_shipment");
+  });
+
+  it("lets won.lk issue the refund when the re-arranged package isn't sent by its dispatch date", async () => {
+    const { orderId, itemId } = await buy("cod");
+    await ship(seller.cookie, orderId, itemId);
+    const id = (await open(returnBody(itemId))).json.id;
+    const rearranging = await act(seller.cookie, id, { action: "rearrange" });
+    expect(rearranging.json).toMatchObject({ handlingDays: { min: 2, max: 3 }, dispatchBy: addDays(todayInColombo(), 3), escalated: false });
+    expect((await act(admin.cookie, id, { action: "approve" })).status).toBe(409);
+    await query("UPDATE order_cases SET dispatch_by = $2 WHERE id = $1", [id, todayInColombo()]);
+    expect((await act(admin.cookie, id, { action: "approve" })).status).toBe(409); // the last day is still the seller's
+    await query("UPDATE order_cases SET dispatch_by = $2 WHERE id = $1", [id, addDays(todayInColombo(), -1)]);
+    expect((await getCase(admin.cookie, id)).json.escalated).toBe(true);
+
+    const approved = await act(admin.cookie, id, { action: "approve" });
+    expect(approved.json).toMatchObject({ status: "awaiting_return_shipment", approvedBy: "admin" });
+    expect(approved.json.dispatchBy).toBeUndefined();
+    expect((await act(seller.cookie, id, { action: "rearranged", trackingNumber: "N", courierName: "C" })).status).toBe(409);
+  });
+
+  it("offers Return/Refund after a finished return only while another option is left", async () => {
+    const item = (extra: object) => ({ estimatedDelivery: addDays(todayInColombo(), -1), ...extra }) as Parameters<typeof hasReturnOrRefundOption>[0];
+    const cases = [{ id: "RET-1", kind: "return", status: "completed", resolution: "rearranged" }];
+    expect(hasReturnOrRefundOption(item({ cases: [] }), "cod")).toBe(true);
+    expect(hasReturnOrRefundOption(item({ cases, estimatedDelivery: todayInColombo() }), "bank_transfer")).toBe(false);
+    expect(hasReturnOrRefundOption(item({ cases }), "bank_transfer")).toBe(true); // the package sent again may not arrive
+    expect(hasReturnOrRefundOption(item({ cases, receivedConfirmedAt: "2026-01-01" }), "bank_transfer")).toBe(false);
+    expect(hasReturnOrRefundOption(item({ cases }), "cod")).toBe(true);
+    expect(hasReturnOrRefundOption(item({ cases, reported: true }), "cod")).toBe(false);
   });
 });
 
@@ -651,6 +878,8 @@ describe("payments: available funds, payouts, negative balances", () => {
       call(balanceAction, `/api/admin/balances/${s.store.id}`, { method: "POST", cookie: admin.cookie, body: { action } }, params({ storeId: s.store.id }));
     const catalog = async () => (await call(listProducts, "/api/products", { search: `?storeId=${s.store.id}&limit=10` })).json.total;
     expect(await catalog()).toBe(1);
+    expect((await run("limit")).status).toBe(409); // the seller still has time
+    await query("UPDATE stores SET negative_since = now() - interval '8 days' WHERE id = $1", [s.store.id]);
     expect((await run("limit")).status).toBe(200);
     expect(await catalog()).toBe(0);
     const product = await call(getProduct, `/api/products/${sold.product.slug}`, {}, params({ slug: sold.product.slug }));
@@ -713,6 +942,34 @@ describe("follow and vacation", () => {
 
     await call(unfollow, `/api/stores/${slug}/follow`, { method: "DELETE", cookie: fan.cookie }, ctx());
     expect((await call(followState, `/api/stores/${slug}/follow`, { cookie: fan.cookie }, ctx())).json).toMatchObject({ following: false, followers: 0 });
+  });
+
+  it("announces products listed during a vacation once, when the vacation ends", async () => {
+    const s = await newSeller();
+    const [fan, muted] = [await createUser(), await createUser()];
+    const ctx = () => params({ slug: s.store.slug });
+    for (const u of [fan, muted]) await call(follow, "/api/stores/x/follow", { method: "POST", cookie: u.cookie }, ctx());
+    await call(muteFollow, "/api/stores/x/follow", { method: "PATCH", cookie: muted.cookie, body: { notify: false } }, ctx());
+    const vacation = (vacationMode: boolean) => call(setVacation, "/api/stores/mine/vacation", { method: "PATCH", cookie: s.user.cookie, body: { vacationMode } });
+    const add = (title: string) => call(createListing, "/api/products", { method: "POST", cookie: s.user.cookie, body: { ...listing, title } });
+    const news = async (id: string) =>
+      (await query<{ body: string }>("SELECT body FROM notifications WHERE user_id = $1 AND type = 'store' ORDER BY body", [id])).map((n) => n.body);
+
+    await add("Before");
+    await vacation(true);
+    await add("During");
+    const ended = await add("Ended");
+    await query("UPDATE products SET status = 'ended' WHERE id = $1", [ended.json.id]);
+    expect(await news(fan.id)).toEqual(["Before"]);
+
+    await vacation(false);
+    expect(await news(fan.id)).toEqual(["Before", "During"]);
+    expect(await news(muted.id)).toEqual([]);
+
+    // Another vacation doesn't announce the same product again.
+    await vacation(true);
+    await vacation(false);
+    expect(await news(fan.id)).toEqual(["Before", "During"]);
   });
 
   it("vacation mode hides listings and blocks purchases, but messages still work", async () => {
@@ -786,6 +1043,19 @@ describe("report purchase (cash on delivery)", () => {
 
     const groups = await call(adminReports, "/api/admin/reports", { cookie: admin.cookie });
     expect(groups.json.find((g: { storeId: string }) => g.storeId === s.store.id)).toMatchObject({ count: 1 });
+
+    // An admin reviews it and notes what was done; it still counts for the seller.
+    const mine = async () => (await call(adminReports, "/api/admin/reports", { cookie: admin.cookie })).json.find((g: { storeId: string }) => g.storeId === s.store.id);
+    const before = await mine();
+    expect(before).toMatchObject({ count: 1, toReview: 1 });
+    const reportId: string = before.reports[0].id;
+    const review = (cookie: string, body: unknown) => call(reviewReport, "/api/admin/reports/x", { method: "PATCH", cookie, body }, params({ id: reportId }));
+    expect((await review(buyer.cookie, { reviewed: true, note: "" })).status).toBe(403);
+    expect((await review(admin.cookie, { reviewed: true, note: "Seller warned" })).status).toBe(200);
+    const after = await mine();
+    expect(after).toMatchObject({ count: 1, toReview: 0 });
+    expect(after.reports[0]).toMatchObject({ reviewNote: "Seller warned", buyerId: buyer.id });
+    expect(after.reports[0].reviewedAt).toBeTruthy();
 
     const bank = await buy("bank_transfer", s.store);
     await deliveryPassed(bank.itemId);

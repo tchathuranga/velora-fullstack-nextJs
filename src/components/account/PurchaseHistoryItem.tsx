@@ -9,7 +9,7 @@ import { FeedbackForm } from "@/components/feedback/FeedbackForm";
 import { useSubmitFeedbackMutation } from "@/Redux/api";
 import { ContactSellerButton } from "@/components/store/ContactSellerButton";
 import { formatCurrency, formatDate, variationLabel } from "@/lib/utils";
-import { caseStatusLabel, caseStatusTone, isActiveCase } from "@/lib/cases";
+import { caseStatusLabel, caseStatusTone, hasReturnOrRefundOption, isActiveCase } from "@/lib/cases";
 
 const longDate = (date: string) =>
   new Date(`${date}T00:00:00Z`).toLocaleDateString("en-US", { year: "numeric", month: "long", day: "numeric", timeZone: "UTC" });
@@ -19,7 +19,7 @@ function caseLinkLabel(c: NonNullable<OrderItem["cases"]>[number]): string {
   if (c.kind === "cancel") return "See Order Cancellation Details";
   if (c.kind === "refund") return "View Refund Details";
   if (c.status === "rearranging" || c.resolution === "rearranged") return "See Re-arrange Return";
-  if (c.status === "awaiting_return_shipment") return "Apply Return Refund";
+  if (c.status === "awaiting_return_shipment" || c.status === "awaiting_bank_details") return "Apply Return Refund";
   return "View Return Request";
 }
 
@@ -45,7 +45,8 @@ export function PurchaseHistoryItem({
   // Cancelling is possible until the seller uploads the tracking details.
   const canCancel = !cancelled && !shipped && !hasActiveCase && !cases.some((c) => c.kind === "cancel");
   const refunded = cases.some((c) => c.resolution === "refunded");
-  const canReturnOrRefund = !cancelled && shipped && !hasActiveCase && !refunded;
+  // Offered as soon as the order is placed (and paid); the page says when each option becomes available.
+  const canReturnOrRefund = !cancelled && Boolean(item.paymentReceived) && !hasActiveCase && !refunded && hasReturnOrRefundOption(item, order.paymentMethod);
 
   return (
     <div className="flex gap-4 py-5">

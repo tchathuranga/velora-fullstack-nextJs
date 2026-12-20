@@ -125,6 +125,7 @@ export default function ProductPreviewPage() {
                 product={product}
                 combination={combination}
                 onSelectCombination={setPickedVariation}
+                ownListing={isOwner}
               />
             )}
           </div>

@@ -9,6 +9,7 @@ const links = [
   { href: "/admin/sellers", label: "Sellers" },
   { href: "/admin/buyers", label: "Buyers" },
   { href: "/admin/sellers/payments", label: "Payments" },
+  { href: "/admin/sellers/negative-balances", label: "Negative Available Funds List" },
   { href: "/admin/cases", label: "Returns & Refunds" },
   { href: "/admin/reports", label: "Reported Purchases" },
   { href: "/admin/categories", label: "Categories" },

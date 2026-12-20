@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { requireSession } from "@/server/auth";
 import { queryOne } from "@/server/db";
 import { forbidden, isUuid, notFound, parseBody, route } from "@/server/http";
-import { notify } from "@/server/notifications";
+import { notify, notifyAdmins } from "@/server/notifications";
 import { messageSchema } from "@/server/validation";
 
 /** Posts a message in a buyer's or a seller's thread with won.lk, as that buyer / seller or as the admin team. */
@@ -12,8 +12,14 @@ export const POST = route(async (req, ctx: RouteContext<"/api/support/conversati
   const input = await parseBody(req, messageSchema);
   if (!isUuid(id)) throw notFound("Conversation not found.");
 
-  const conversation = await queryOne<{ buyer_id: string; store_id: string | null; kind: "support" | "seller_support"; owner_id: string | null }>(
-    `SELECT c.buyer_id, c.store_id, c.kind, s.owner_id FROM conversations c LEFT JOIN stores s ON s.id = c.store_id
+  const conversation = await queryOne<{
+    buyer_id: string;
+    store_id: string | null;
+    kind: "support" | "seller_support";
+    owner_id: string | null;
+    store_name: string | null;
+  }>(
+    `SELECT c.buyer_id, c.store_id, c.kind, s.owner_id, s.store_name FROM conversations c LEFT JOIN stores s ON s.id = c.store_id
       WHERE c.id = $1 AND c.kind IN ('support', 'seller_support')`,
     [id],
   );
@@ -54,6 +60,12 @@ export const POST = route(async (req, ctx: RouteContext<"/api/support/conversati
       type: "message",
       title: "New message from Won.lk Support",
       link: sellerThread ? "/seller/messages?support=1" : "/account/messages?support=1",
+    });
+  } else {
+    await notifyAdmins({
+      type: "message",
+      title: `New message from ${sellerThread ? (conversation.store_name ?? session.username) : session.username}`,
+      link: `/admin/messages?tab=${sellerThread ? "seller" : "buyer"}&c=${id}`,
     });
   }
 

@@ -1,20 +1,26 @@
 "use client";
 
-import { useState } from "react";
-import Link from "next/link";
-import { useParams, useRouter } from "next/navigation";
+import { Suspense, useState } from "react";
+import { useParams, useRouter, useSearchParams } from "next/navigation";
 import clsx from "clsx";
 import { MessageCircle, PackageCheck, PackageX, RotateCcw, Flag } from "lucide-react";
 import { BuyerItemGate } from "@/components/cases/BuyerItemGate";
 import { DetailRows } from "@/components/cases/CaseBits";
 import { EvidencePhotos } from "@/components/cases/EvidencePhotos";
 import { Button } from "@/components/ui/Button";
+import { PageLoader } from "@/components/ui/PageLoader";
 import { Select } from "@/components/ui/Select";
 import { Textarea } from "@/components/ui/Textarea";
-import { RETURN_REASONS, RETURN_REQUIREMENTS, RETURN_WINDOW_DAYS, ReturnRequirement } from "@/lib/cases";
+import { RETURN_REASONS, RETURN_REQUIREMENTS, RETURN_WINDOW_DAYS, ReturnRequirement, returnUsed } from "@/lib/cases";
 import { addDays, todayInColombo } from "@/lib/shipping";
 import { formatCurrency, formatDate } from "@/lib/utils";
-import { getErrorMessage, useConfirmItemReceivedMutation, useOpenCaseMutation, useReportPurchaseMutation } from "@/Redux/api";
+import {
+  getErrorMessage,
+  useConfirmItemReceivedMutation,
+  useOpenCaseMutation,
+  useReportPurchaseMutation,
+  useStartEnquiryMutation,
+} from "@/Redux/api";
 import type { Order, OrderItem } from "@/types";
 
 type Mode = "choose" | "return" | "not_received" | "apply_refund" | "report";
@@ -25,14 +31,12 @@ function Option({
   note,
   disabled,
   onClick,
-  href,
 }: {
   icon: React.ReactNode;
   title: string;
   note?: string;
   disabled?: boolean;
   onClick?: () => void;
-  href?: string;
 }) {
   const className = clsx(
     "flex w-full items-start gap-3 rounded-xl border border-[var(--color-border)] p-4 text-left",
@@ -47,13 +51,6 @@ function Option({
       </span>
     </>
   );
-  if (href) {
-    return (
-      <Link href={href} className={className}>
-        {body}
-      </Link>
-    );
-  }
   return (
     <button type="button" disabled={disabled} onClick={onClick} className={className}>
       {body}
@@ -112,6 +109,10 @@ function ReturnForm({ item, onDone }: { item: OrderItem; onDone: (id: string) =>
   return (
     <form onSubmit={submit} className="space-y-4">
       <h2 className="section-title">Return request</h2>
+      <p className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-800">
+        Please make sure to provide an accurate reason and correct information. Providing false or inaccurate details may result in your
+        refund request being rejected or your eligibility for a refund being affected.
+      </p>
       <Select label="Reason for the return" required value={reason} onChange={(e) => setReason(e.target.value)}>
         <option value="">Choose a reason</option>
         {RETURN_REASONS.map((r) => (
@@ -231,12 +232,14 @@ function ReportForm({ order, item, username }: { order: Order; item: OrderItem; 
   );
 }
 
-export default function ReturnRefundPage() {
+function ReturnRefundInner() {
   const { orderId, itemId } = useParams<{ orderId: string; itemId: string }>();
   const router = useRouter();
-  const [mode, setMode] = useState<Mode>("choose");
+  // "Apply for a refund" in the message center comes straight to the form.
+  const [wantedMode, setMode] = useState<Mode>(useSearchParams().get("mode") === "apply" ? "apply_refund" : "choose");
   const [error, setError] = useState("");
   const [confirmReceived, { isLoading: confirming }] = useConfirmItemReceivedMutation();
+  const [startEnquiry, { isLoading: opening }] = useStartEnquiryMutation();
   const done = (id: string) => router.push(`/account/cases/${id}?new=1`);
 
   return (
@@ -246,9 +249,23 @@ export default function ReturnRefundPage() {
         const estimate = item.estimatedDelivery;
         const pastEstimate = Boolean(estimate && today > estimate);
         const returnUntil = estimate ? addDays(estimate, RETURN_WINDOW_DAYS) : null;
-        const canReturn = !returnUntil || today <= returnUntil;
+        const shipped = Boolean(item.trackingNumber);
+        const alreadyReturned = returnUsed(item);
+        const canReturn = shipped && !alreadyReturned && (!returnUntil || today <= returnUntil);
         const bank = order.paymentMethod === "bank_transfer";
         const received = Boolean(item.receivedConfirmedAt);
+        const canRefund = bank && pastEstimate && !received;
+        const mode = wantedMode === "apply_refund" && !canRefund ? "choose" : wantedMode;
+        const messageSeller = async () => {
+          setError("");
+          try {
+            await startEnquiry({ orderId: order.id, itemId: item.id }).unwrap();
+            const product = item.productId ? `&product=${item.productId}` : "";
+            router.push(`/account/messages?store=${item.storeId}&order=${encodeURIComponent(order.id)}${product}`);
+          } catch (err) {
+            setError(getErrorMessage(err));
+          }
+        };
 
         return (
           <div className="container-page max-w-2xl py-8">
@@ -267,9 +284,13 @@ export default function ReturnRefundPage() {
                     icon={<RotateCcw size={20} />}
                     title="I received the package, but I want to return it"
                     note={
-                      canReturn
-                        ? `Returns are accepted until ${returnUntil ? formatDate(returnUntil) : `${RETURN_WINDOW_DAYS} days after delivery`}.`
-                        : `The return period ended on ${formatDate(returnUntil!)}.`
+                      alreadyReturned
+                        ? "You have already requested a return for this item."
+                        : !shipped
+                          ? "Available once the seller has shipped your order."
+                          : canReturn
+                            ? `Returns are accepted until ${returnUntil ? formatDate(returnUntil) : `${RETURN_WINDOW_DAYS} days after delivery`}.`
+                            : `The return period ended on ${formatDate(returnUntil!)}.`
                     }
                     disabled={!canReturn}
                     onClick={() => setMode("return")}
@@ -285,7 +306,7 @@ export default function ReturnRefundPage() {
                             ? "Your estimated delivery date has passed."
                             : `Available after the estimated delivery date${estimate ? ` (${formatDate(estimate)})` : ""}.`
                       }
-                      disabled={!pastEstimate || received}
+                      disabled={!canRefund}
                       onClick={() => setMode("not_received")}
                     />
                   ) : (
@@ -310,17 +331,21 @@ export default function ReturnRefundPage() {
 
               {mode === "not_received" && (
                 <>
-                  <p className="text-sm text-slate-700">
-                    We are truly sorry that your package hasn&apos;t arrived yet. You can message the seller to ask about the delivery, or apply
-                    for a refund. The seller will review your request within 3 days.
-                  </p>
+                  <div className="space-y-2 text-sm text-slate-700">
+                    <h2 className="section-title">Refund</h2>
+                    <p className="font-semibold">Dear Buyer,</p>
+                    <p>We are truly sorry that you have not received your parcel yet.</p>
+                    <p>However, please don&apos;t worry. You are now eligible to submit a refund request.</p>
+                    <p>You have the following 2 options to help resolve this issue.</p>
+                  </div>
                   <ItemFacts order={order} item={item} />
                   <div className="grid gap-3 sm:grid-cols-2">
                     <Option
                       icon={<MessageCircle size={20} />}
                       title="Message to seller"
-                      note="Ask the seller about your delivery."
-                      href={`/account/messages?store=${item.storeId}&order=${encodeURIComponent(order.id)}${item.productId ? `&product=${item.productId}` : ""}`}
+                      note="Ask the seller about your delivery. You can still apply for a refund from the chat."
+                      disabled={opening}
+                      onClick={messageSeller}
                     />
                     <Option icon={<PackageX size={20} />} title="Apply for refund" note="Ask for your money back." onClick={() => setMode("apply_refund")} />
                   </div>
@@ -356,5 +381,13 @@ export default function ReturnRefundPage() {
         );
       }}
     </BuyerItemGate>
+  );
+}
+
+export default function ReturnRefundPage() {
+  return (
+    <Suspense fallback={<PageLoader />}>
+      <ReturnRefundInner />
+    </Suspense>
   );
 }

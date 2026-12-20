@@ -38,8 +38,8 @@ export const POST = route(async (req) => {
     const row = await queryOne<{ id: string }>(
       `INSERT INTO stores (slug, owner_id, store_name, business_name, full_name, address, telephone, email,
                            about_store, bank_details_enc, bank_details_optional_enc, cover_color, profile_color,
-                           profile_image_url, cover_image_url)
-       VALUES ($1, $2, $3, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14) RETURNING id`,
+                           profile_image_url, cover_image_url, city)
+       VALUES ($1, $2, $3, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15) RETURNING id`,
       [
         slug,
         session.userId,
@@ -55,6 +55,7 @@ export const POST = route(async (req) => {
         palette.profileColor,
         input.profileImage ?? null,
         input.coverImage ?? null,
+        input.city,
       ],
     );
     id = row!.id;

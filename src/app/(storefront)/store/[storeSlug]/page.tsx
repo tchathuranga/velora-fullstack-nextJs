@@ -16,7 +16,8 @@ import { PageLoader } from "@/components/ui/PageLoader";
 import { formatDate } from "@/lib/utils";
 import { useProducts } from "@/context/ProductsContext";
 import { useStores } from "@/context/StoresContext";
-import { getErrorMessage, useGetMyProductsQuery, useSetVacationModeMutation } from "@/Redux/api";
+import { SettleNegativeBalance } from "@/components/payments/SettleNegativeBalance";
+import { getErrorMessage, useGetMyProductsQuery, useGetSellerPaymentsQuery, useSetVacationModeMutation } from "@/Redux/api";
 
 export default function StoreOverviewPage() {
   const { storeSlug } = useParams<{ storeSlug: string }>();
@@ -29,6 +30,7 @@ export default function StoreOverviewPage() {
   const isOwnStore = role === "seller" && ownStoreSlug === storeSlug;
   // The owner also sees their ended (Unsold) listings, which the public catalog hides.
   const { data: myProducts, isLoading: myLoading } = useGetMyProductsQuery(isOwnStore ? undefined : skipToken);
+  const { data: payments } = useGetSellerPaymentsQuery(isOwnStore ? undefined : skipToken);
 
   if (storesLoading || productsLoading || (isOwnStore && myLoading)) return <PageLoader />;
 
@@ -69,6 +71,8 @@ export default function StoreOverviewPage() {
           This seller is currently on vacation. Their products can&apos;t be bought right now, but you can still send them a message.
         </p>
       )}
+
+      {isOwner && payments && <SettleNegativeBalance balance={payments.balance} bankAccounts={payments.adminBankAccounts} />}
 
       {isOwner && (
         <div className="card space-y-4 p-4">

@@ -9,6 +9,7 @@ import { User, LogIn, Store } from "lucide-react";
 import { useAuth } from "@/context/AuthContext";
 import { useProducts } from "@/context/ProductsContext";
 import { useGetOrdersQuery, useUpdateProfileImagesMutation } from "@/Redux/api";
+import { FollowedStoresCard } from "@/components/account/FollowedStoresCard";
 import { DeliveryAddressCard } from "@/components/account/DeliveryAddressCard";
 import { PurchaseHistoryItem } from "@/components/account/PurchaseHistoryItem";
 import { RecentlyViewedSection } from "@/components/home/RecentlyViewedSection";
@@ -107,6 +108,10 @@ export default function AccountPage() {
 
       <div className="mt-6">
         <DeliveryAddressCard key={address?.street ?? "no-address"} address={deliveryAddress} onSave={saveAddress} />
+      </div>
+
+      <div className="mt-6">
+        <FollowedStoresCard />
       </div>
 
       <section className="mt-6 card p-5">

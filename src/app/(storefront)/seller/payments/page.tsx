@@ -1,12 +1,12 @@
 "use client";
 
 import { useRef, useState } from "react";
-import Link from "next/link";
 import clsx from "clsx";
 import { skipToken } from "@reduxjs/toolkit/query";
 import { useAuth } from "@/context/AuthContext";
 import { PaymentTables } from "@/components/payments/PaymentTables";
 import { AdjustmentsList, PayoutHistory } from "@/components/payments/PayoutHistory";
+import { SettleNegativeBalance } from "@/components/payments/SettleNegativeBalance";
 import { Button } from "@/components/ui/Button";
 import { PageLoader } from "@/components/ui/PageLoader";
 import { formatCurrency, formatDate } from "@/lib/utils";
@@ -16,7 +16,7 @@ function Stat({ label, value, tone }: { label: string; value: string; tone?: str
   return (
     <div className="rounded-xl bg-slate-50 p-4">
       <p className="text-xs uppercase tracking-wide text-[var(--color-muted)]">{label}</p>
-      <p className={clsx("mt-1 text-xl font-bold text-slate-900", tone)}>{value}</p>
+      <p className={clsx("mt-1 text-xl font-bold", tone ?? "text-slate-900")}>{value}</p>
     </div>
   );
 }
@@ -94,41 +94,7 @@ export default function SellerPaymentsPage() {
       {message && <p className="rounded-lg bg-green-50 p-4 text-sm font-medium text-[var(--color-success)]">{message}</p>}
       {error && <p className="text-sm text-[var(--color-danger)]">{error}</p>}
 
-      {negative && (
-        <section className="card space-y-4 border-2 border-[var(--color-danger)] p-6">
-          <h2 className="section-title text-[var(--color-danger)]">Settle Negative Balance</h2>
-          <p className="text-sm text-slate-700">
-            Your available funds are {formatCurrency(balance.available)} because the Won fees on your cash-on-delivery sales are more than your
-            bank-transfer earnings. Please pay {formatCurrency(-balance.available)} to one of the Won.lk bank accounts below
-            {balance.settleBy ? (
-              <>
-                {" "}
-                by <strong>{formatDate(balance.settleBy)}</strong>
-              </>
-            ) : null}{" "}
-            (within 7 days), then send the payment receipt with Message to Won. If it is not settled in time, your selling may be limited.
-            Your balance is cleared once the Won.lk team confirms your payment.
-          </p>
-          {data.adminBankAccounts.length > 0 ? (
-            <div className="grid gap-3 sm:grid-cols-2">
-              {data.adminBankAccounts.map((b) => (
-                <div key={`${b.bankName}-${b.accountNumber}`} className="rounded-lg bg-slate-50 p-4 text-sm">
-                  {b.label && <p className="font-semibold text-slate-900">{b.label}</p>}
-                  <p>Bank: {b.bankName}</p>
-                  <p>Account name: {b.accountName}</p>
-                  <p>Account number: {b.accountNumber}</p>
-                  <p>Branch: {b.branch}</p>
-                </div>
-              ))}
-            </div>
-          ) : (
-            <p className="text-sm text-[var(--color-muted)]">Ask the Won.lk team for the bank account details through Message to Won.</p>
-          )}
-          <Link href="/seller/messages?support=1">
-            <Button>Message to Won</Button>
-          </Link>
-        </section>
-      )}
+      <SettleNegativeBalance balance={balance} bankAccounts={data.adminBankAccounts} />
 
       <section className="card space-y-6 p-6">
         <h2 className="section-title">Current period</h2>

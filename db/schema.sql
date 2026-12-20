@@ -1164,3 +1164,21 @@ CREATE TABLE IF NOT EXISTS purchase_reports (
   created_at    timestamptz NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS purchase_reports_store_idx ON purchase_reports (store_id, created_at DESC);
+
+-- ── 11. new listings added while the store is on vacation ────────────────────────────────────────────────────────────
+-- Set on a product listed during Vacation Mode; its followers are notified (and this is cleared) when the vacation ends.
+ALTER TABLE products ADD COLUMN IF NOT EXISTS announce_after_vacation boolean NOT NULL DEFAULT false;
+
+-- ── 12. "I haven't received the package": the enquiry before a refund, and reviewed purchase reports ──────────────────────
+-- The buyer chose "Message to seller" about a missing package (before applying for a refund). Once the seller has answered
+-- a shipped line, the buyer has until not_received_reply_by to write back; otherwise the package is taken as received.
+ALTER TABLE order_items ADD COLUMN IF NOT EXISTS not_received_at       timestamptz;
+ALTER TABLE order_items ADD COLUMN IF NOT EXISTS not_received_reply_by timestamptz;
+CREATE INDEX IF NOT EXISTS order_items_not_received_idx ON order_items (not_received_reply_by) WHERE not_received_reply_by IS NOT NULL;
+-- An admin looked at a reported purchase, with a note on what was done about it.
+ALTER TABLE purchase_reports ADD COLUMN IF NOT EXISTS reviewed_at timestamptz;
+ALTER TABLE purchase_reports ADD COLUMN IF NOT EXISTS review_note text NOT NULL DEFAULT '';
+
+-- ── 13. the seller's city ────────────────────────────────────────────────────────────────────────────────────────────
+-- Required when registering a store; empty for stores registered before that, until the seller adds it on their store page.
+ALTER TABLE stores ADD COLUMN IF NOT EXISTS city text NOT NULL DEFAULT '';

@@ -4,8 +4,8 @@ import { useState } from "react";
 import Link from "next/link";
 import { ChevronDown, ChevronRight } from "lucide-react";
 import { useGetPurchaseReportsQuery } from "@/Redux/api";
+import { PurchaseReportCard } from "@/components/admin/PurchaseReportCard";
 import { PageLoader } from "@/components/ui/PageLoader";
-import { formatCurrency, formatDate } from "@/lib/utils";
 
 /** Purchases cash-on-delivery buyers reported as not delivered, grouped by seller (most reported first). */
 export default function ReportedPurchasesPage() {
@@ -32,6 +32,7 @@ export default function ReportedPurchasesPage() {
               >
                 {open === g.storeId ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
                 <span className="flex-1 font-semibold text-slate-900">{g.storeName}</span>
+                {g.toReview > 0 && <span className="text-xs font-semibold text-[var(--color-danger)]">{g.toReview} to review</span>}
                 <span className="rounded-full bg-red-100 px-2.5 py-0.5 text-xs font-semibold text-[var(--color-danger)]">
                   {g.count} {g.count === 1 ? "report" : "reports"}
                 </span>
@@ -39,23 +40,16 @@ export default function ReportedPurchasesPage() {
               {open === g.storeId && (
                 <div className="space-y-3 border-t border-[var(--color-border)] px-5 py-4">
                   {g.reports.map((r) => (
-                    <div key={r.id} className="rounded-lg bg-slate-50 p-4 text-sm">
-                      <div className="flex flex-wrap justify-between gap-2">
-                        <span className="font-semibold">
-                          {r.orderId} · {r.productTitle}
-                        </span>
-                        <span className="text-xs text-[var(--color-muted)]">{formatDate(r.createdAt)}</span>
-                      </div>
-                      <p className="mt-1 text-[var(--color-muted)]">
-                        Buyer {r.buyerUsername} · Price {formatCurrency(r.price)} · Shipping {formatCurrency(r.shippingCost)} · Tracking{" "}
-                        {r.trackingNumber ?? "-"} ({r.courierName ?? "-"})
-                      </p>
-                      <p className="mt-2 whitespace-pre-wrap text-slate-800">{r.issue}</p>
-                    </div>
+                    <PurchaseReportCard key={r.id} r={r} />
                   ))}
-                  <Link href={`/admin/messages?store=${g.storeId}`} className="link-blue text-sm font-medium">
-                    Message the seller
-                  </Link>
+                  <div className="flex flex-wrap gap-4">
+                    <Link href={`/admin/messages?store=${g.storeId}`} className="link-blue text-sm font-medium">
+                      Message the seller
+                    </Link>
+                    <Link href="/admin/sellers" className="link-blue text-sm font-medium">
+                      Manage sellers
+                    </Link>
+                  </div>
                 </div>
               )}
             </li>

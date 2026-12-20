@@ -46,11 +46,13 @@ export function PayoutHistory({ history, view }: { history: SellerPayout[]; view
               {p.kind === "settlement" ? "Settled" : p.receivedAt ? "Received" : "Paid - awaiting confirmation"}
             </span>
           </button>
+          {p.kind === "payout" && p.receivedAt && view === "admin" && (
+            <p className="px-4 pb-3 pl-11 text-sm text-[var(--color-success)]">
+              The seller has received the payment and confirmed its receipt. ({formatDate(p.receivedAt)})
+            </p>
+          )}
           {open === p.id && (
             <div className="space-y-6 border-t border-[var(--color-border)] p-4">
-              {p.kind === "payout" && p.receivedAt && view === "admin" && (
-                <p className="text-sm text-[var(--color-success)]">The seller has received the payment and confirmed its receipt ({formatDate(p.receivedAt)}).</p>
-              )}
               <PaymentTables transactions={p.transactions} view={view} />
               <AdjustmentsList adjustments={p.adjustments} />
             </div>

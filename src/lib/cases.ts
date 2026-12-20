@@ -1,5 +1,6 @@
 /** Rules and wording for order cancellation, refund and return cases, shared by the browser and the server. */
-import type { CaseKind, CaseStatus, CaseSummary } from "@/types";
+import type { CaseKind, CaseStatus, CaseSummary, OrderItem, PaymentMethod } from "@/types";
+import { todayInColombo } from "./shipping";
 
 export const CANCEL_REASONS = [
   "I ordered by mistake",
@@ -57,6 +58,18 @@ export const ACTIVE_CASE_STATUSES: readonly CaseStatus[] = [
 ];
 
 export const isActiveCase = (c: Pick<CaseSummary, "status">) => ACTIVE_CASE_STATUSES.includes(c.status);
+
+/** A return can be requested once per item: a finished one (cancelled or re-arranged) can't be opened again. */
+export const returnUsed = (item: Pick<OrderItem, "cases">) => (item.cases ?? []).some((c) => c.kind === "return");
+
+/** Whether the Return/Refund page still has something to offer. Before a return it always does (it says when each option opens). */
+export function hasReturnOrRefundOption(item: OrderItem, paymentMethod: PaymentMethod): boolean {
+  if (!returnUsed(item)) return true;
+  if (!item.estimatedDelivery || todayInColombo() <= item.estimatedDelivery) return false;
+  return paymentMethod === "bank_transfer"
+    ? !item.receivedConfirmedAt && !(item.cases ?? []).some((c) => c.kind === "refund")
+    : !item.reported;
+}
 
 /** How long the seller has to answer before won.lk can step in. */
 export const SELLER_RESPONSE_HOURS: Record<CaseKind, number> = { cancel: 48, refund: 72, return: 72 };

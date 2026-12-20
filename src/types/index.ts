@@ -37,6 +37,8 @@ export interface Store {
   businessName: string;
   fullName: string;
   address: string;
+  /** Empty for stores registered before it was asked for, until the seller adds it. */
+  city: string;
   telephone: string;
   email: string;
   aboutStore: string;
@@ -200,6 +202,11 @@ export interface OrderItem {
   /** Cancellation / refund / return cases opened for this line, newest first. */
   cases?: CaseSummary[];
   reported?: boolean;
+  /** The buyer is asking the seller about a missing package and has not applied for a refund (yet). */
+  enquiry?: {
+    /** The seller answered: the buyer must write back by then, or the package is taken as received. */
+    replyBy?: string;
+  };
 }
 
 export type CaseKind = "cancel" | "refund" | "return";
@@ -259,11 +266,13 @@ export interface OrderCase extends CaseSummary {
   buyerRequirement?: string;
   refundMethod?: "bank_transfer";
   approvedBy?: "seller" | "admin";
-  /** The seller missed their deadline, so won.lk can issue the refund. */
+  /** The seller missed their deadline (to answer, or to send the re-arranged package), so won.lk can issue the refund. */
   escalated: boolean;
   sellerDeadline?: string;
   buyerDeadline?: string;
   buyerContinued: boolean;
+  /** Refund: the seller chose "Message to buyer" at least once. */
+  sellerMessaged: boolean;
   trackingNumber?: string;
   courierName?: string;
   estimatedDelivery?: string;
@@ -273,6 +282,8 @@ export interface OrderCase extends CaseSummary {
   sellerTrackingNumber?: string;
   sellerCourierName?: string;
   dispatchBy?: string;
+  /** The listing's handling time, in days. */
+  handlingDays?: { min: number; max: number };
   hasBankDetails: boolean;
   /** Admins only. */
   bankDetails?: RefundBankDetails;
@@ -280,8 +291,8 @@ export interface OrderCase extends CaseSummary {
   bankDetailsUnreadable?: boolean;
   refundAmount?: number;
   /** For an accepted return: where the buyer sends the package. */
-  returnAddress?: { fullName: string; businessName: string; address: string; telephone: string };
-  /** The buyer–seller messages about this case (admin view). */
+  returnAddress?: { fullName: string; businessName: string; address: string; city: string; telephone: string };
+  /** The buyer–seller messages about this case (admins and the seller). */
   conversation?: Message[];
   createdAt: string;
   updatedAt: string;
@@ -424,14 +435,19 @@ export interface PurchaseReport {
   orderItemId: string;
   storeId: string;
   storeName: string;
+  buyerId: string;
   buyerUsername: string;
   productTitle: string;
   price: number;
   shippingCost: number;
   trackingNumber?: string;
   courierName?: string;
+  estimatedDelivery?: string;
   issue: string;
   createdAt: string;
+  /** When an admin marked it as reviewed, and what they did about it. */
+  reviewedAt?: string;
+  reviewNote?: string;
 }
 
 export interface FollowedStore {

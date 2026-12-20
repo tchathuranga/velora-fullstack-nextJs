@@ -13,21 +13,12 @@ function cleanEnv(value: string | undefined): string | undefined {
 }
 
 export function cloudinaryConfig(): CloudinaryConfig {
-  const rawSecret = process.env.CLOUDINARY_API_SECRET;
   const cloudName = cleanEnv(process.env.CLOUDINARY_CLOUD_NAME);
   const apiKey = cleanEnv(process.env.CLOUDINARY_API_KEY);
-  const apiSecret = cleanEnv(rawSecret);
+  const apiSecret = cleanEnv(process.env.CLOUDINARY_API_SECRET);
   if (!cloudName || !apiKey || !apiSecret) {
     throw new ApiError(503, "Image uploads aren't configured yet.");
   }
-  // TEMP diagnostic: never logs the secret itself. Remove once uploads work on Render.
-  console.log("[cloudinary] config check", {
-    cloudName,
-    apiKeyLength: apiKey.length,
-    secretLength: apiSecret.length,
-    rawSecretLength: rawSecret?.length,
-    secretHadWhitespaceOrQuotes: rawSecret !== apiSecret,
-  });
   return { cloudName, apiKey, apiSecret };
 }
 

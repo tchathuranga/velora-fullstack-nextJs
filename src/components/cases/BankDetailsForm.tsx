@@ -20,12 +20,14 @@ export function BankDetailsForm({ c }: { c: OrderCase }) {
     c.approvedBy === "admin"
       ? c.kind === "cancel"
         ? "Won.lk Customer Support has approved your order cancellation request, and a full refund will be issued."
-        : "The Won.lk team has reviewed your request and approved a full refund."
+        : c.kind === "refund"
+          ? "Solution: Won team has issued your refund."
+          : "Solution: Won.lk accepted the return and full refund."
       : c.kind === "return"
-        ? "The seller accepted your return and agreed to a full refund."
+        ? "Solution: The seller accepted the return and full refund."
         : c.kind === "cancel"
           ? "The seller has accepted your order cancellation request and agreed to issue a full refund."
-          : "The seller has issued your refund.";
+          : "Solution: Seller has issued your refund.";
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -40,6 +42,35 @@ export function BankDetailsForm({ c }: { c: OrderCase }) {
   return (
     <form onSubmit={submit} className="space-y-3">
       <h3 className="section-title">Bank details for your refund</h3>
+      {c.kind === "return" && (
+        <div className="space-y-2 rounded-lg bg-green-50 p-4 text-sm text-slate-700">
+          <p className="font-semibold">Dear Buyer,</p>
+          <p className="font-semibold text-[var(--color-success)]">You have successfully submitted your return shipment details.</p>
+          <p>
+            Your return is now being processed. You can expect to receive your refund within 2–5 business days after the returned package has been
+            received and verified by the seller.
+          </p>
+          <p>Please complete the return refund application below with correct and accurate information.</p>
+          <p>
+            <strong>Important:</strong> Make sure all the details you provide are correct before submitting the application. Providing incorrect or
+            incomplete information may cause delays or issues with processing your refund and could result in your refund being unsuccessful.
+            Please double-check all the information before submitting.
+          </p>
+          <p>Thank you for your cooperation.</p>
+          <p className="font-semibold">Won.lk Customer Support Team</p>
+        </div>
+      )}
+      {c.kind === "refund" && (
+        <div className="space-y-2 text-sm text-slate-700">
+          <p className="font-semibold">Dear Buyer,</p>
+          <p>
+            {c.approvedBy === "admin"
+              ? "The Won.lk team has reviewed your refund request and approved a full refund."
+              : "The seller has accepted your refund request and agreed to issue a full refund."}{" "}
+            Therefore, please complete the refund details below to receive your refund.
+          </p>
+        </div>
+      )}
       <p className="rounded-lg bg-[var(--color-primary-light)] px-3 py-2 text-sm text-[var(--color-primary)]">{solution}</p>
       {c.kind === "cancel" && (
         <p className="text-sm text-slate-700">
@@ -47,7 +78,7 @@ export function BankDetailsForm({ c }: { c: OrderCase }) {
         </p>
       )}
       <div className="grid gap-3 sm:grid-cols-2">
-        <Input label="Refund ID" value={refundId(c)} readOnly />
+        <Input label={c.kind === "return" ? "Return ID" : "Refund ID"} value={refundId(c)} readOnly />
         <Input label="Order ID" value={c.orderId} readOnly />
         <Input label="Account holder name" required value={form.accountHolder} onChange={set("accountHolder")} />
         <Input label="Account number" required value={form.accountNumber} onChange={set("accountNumber")} />

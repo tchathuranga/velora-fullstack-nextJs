@@ -190,7 +190,8 @@ export function VariationImageBuilder({
                 <td className="px-4 py-2">
                   <Input
                     type="number"
-                    min={0}
+                    min={0.01}
+                    step="any"
                     value={combo.price}
                     onChange={(e) => updateCombination(combo.id, "price", Math.max(0, Number(e.target.value) || 0))}
                     className="w-28"

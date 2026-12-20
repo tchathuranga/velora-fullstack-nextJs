@@ -7,7 +7,13 @@ import pg from "pg";
 import { sslFor } from "./lib/pg-ssl.mjs";
 
 // In order. Add new upgrade files at the end.
-const UPGRADES = ["upgrade-other-category.sql", "upgrade-after-sales-follow-vacation-payouts.sql"];
+const UPGRADES = [
+  "upgrade-other-category.sql",
+  "upgrade-after-sales-follow-vacation-payouts.sql",
+  "upgrade-announce-after-vacation.sql",
+  "upgrade-refund-enquiry-report-review.sql",
+  "upgrade-store-city.sql",
+];
 
 const url = process.env.DATABASE_URL;
 if (!url) {
@@ -28,8 +34,12 @@ try {
     console.log(`ok  ${file}`);
   }
   // The columns the product, store and category pages read.
-  await client.query("SELECT s.vacation_mode FROM stores s LIMIT 1");
+  await client.query("SELECT s.vacation_mode, s.city FROM stores s LIMIT 1");
   await client.query("SELECT c.is_protected FROM categories c LIMIT 1");
+  await client.query("SELECT p.announce_after_vacation FROM products p LIMIT 1");
+  // The columns the order and reported-purchases pages read.
+  await client.query("SELECT oi.not_received_at, oi.not_received_reply_by FROM order_items oi LIMIT 1");
+  await client.query("SELECT r.reviewed_at, r.review_note FROM purchase_reports r LIMIT 1");
   const { rows } = await client.query(
     `SELECT (SELECT count(*) FROM products) AS products, (SELECT count(*) FROM stores) AS stores,
             (SELECT count(*) FROM categories) AS categories, (SELECT count(*) FROM orders) AS orders`,

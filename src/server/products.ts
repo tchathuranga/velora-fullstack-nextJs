@@ -116,7 +116,11 @@ export async function existingListingImages(productId: string): Promise<string[]
   return row?.urls ?? [];
 }
 
-export async function assertSubcategoryMatches(input: ProductInput) {
+/** The chosen category must exist, and the subcategory must be one of its own. */
+export async function assertCategoryMatches(input: ProductInput) {
+  if (input.categoryId && !(await queryOne("SELECT 1 FROM categories WHERE id = $1", [input.categoryId]))) {
+    throw badRequest("That category doesn't exist any more. Please choose another one.");
+  }
   if (!input.subcategoryId) return;
   const valid = await queryOne("SELECT 1 FROM subcategories WHERE id = $1 AND category_id = $2", [
     input.subcategoryId,

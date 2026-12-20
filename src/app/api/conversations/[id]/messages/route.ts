@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { requireSession } from "@/server/auth";
-import { queryOne } from "@/server/db";
+import { chatAnswered } from "@/server/cases";
+import { queryOne, withTransaction } from "@/server/db";
 import { forbidden, isUuid, notFound, parseBody, route } from "@/server/http";
 import { notify } from "@/server/notifications";
 import { messageSchema } from "@/server/validation";
@@ -42,11 +43,17 @@ export const POST = route(async (req, ctx: RouteContext<"/api/conversations/[id]
       )
     : null;
 
-  const message = await queryOne<{ id: string; sender: string; text: string; images: string[]; timestamp: Date }>(
-    `INSERT INTO messages (conversation_id, sender, text, images, product_id, order_id) VALUES ($1, $2, $3, $4, $5, $6)
-     RETURNING id, sender, text, images, created_at AS timestamp`,
-    [id, sender, input.text, JSON.stringify(input.images), product?.id ?? null, order?.id ?? null],
-  );
+  const message = await withTransaction(async (db) => {
+    // Answering in the chat moves a refund request (or a question about a missing package) on. Done before the message is
+    // stored, so that the request is locked before the chat, as everywhere else.
+    await chatAnswered(db, { id, buyerId: conversation.buyer_id, storeId: conversation.store_id }, sender);
+    const { rows } = await db.query<{ id: string; sender: string; text: string; images: string[]; timestamp: Date }>(
+      `INSERT INTO messages (conversation_id, sender, text, images, product_id, order_id) VALUES ($1, $2, $3, $4, $5, $6)
+       RETURNING id, sender, text, images, created_at AS timestamp`,
+      [id, sender, input.text, JSON.stringify(input.images), product?.id ?? null, order?.id ?? null],
+    );
+    return rows[0];
+  });
 
   const preview = input.text || (input.images.length === 1 ? "Sent a photo" : `Sent ${input.images.length} photos`);
   await notify(
@@ -66,5 +73,5 @@ export const POST = route(async (req, ctx: RouteContext<"/api/conversations/[id]
         },
   );
 
-  return NextResponse.json({ ...message, timestamp: message!.timestamp.toISOString() }, { status: 201 });
+  return NextResponse.json({ ...message, timestamp: message.timestamp.toISOString() }, { status: 201 });
 });

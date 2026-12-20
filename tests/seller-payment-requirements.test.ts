@@ -322,14 +322,14 @@ describe("admin payout and seller Payment Overview", () => {
     expect((await sellerView(s)).history).toHaveLength(1);
   });
 
-  it("confirming receipt moves the next payout date on by one payout", async () => {
+  it("'Paid' moves the next payout date on by one payout; confirming receipt keeps it", async () => {
     const s = await newSeller();
     const upcoming = payoutDateFrom(todayInColombo());
     await mark((await buy(s, "bank_transfer")).txId);
     await pay(s);
     const id: string = (await sellerView(s)).pendingReceipts[0].id;
     await query("UPDATE seller_payouts SET paid_at = $2::date - 1 WHERE id = $1", [id, upcoming]); // paid just before the payout date
-    expect((await sellerView(s)).nextPayoutDate).toBe(upcoming);
+    expect((await sellerView(s)).nextPayoutDate).toBe(addDays(upcoming, 14));
     expect((await receive(s, id)).json.nextPayoutDate).toBe(addDays(upcoming, 14));
     expect((await sellerView(s)).nextPayoutDate).toBe(addDays(upcoming, 14));
     expect((await adminView(s)).nextPayoutDate).toBe(addDays(upcoming, 14));
@@ -388,9 +388,9 @@ describe("payout dates (every other Monday, Sri Lanka time)", () => {
   it.each([
     ["no payout yet", null, "2026-12-19", "2026-12-21"],
     ["on the payout date, before it is paid", null, "2026-12-21", "2026-12-21"],
-    ["paid early and confirmed", "2026-12-19", "2026-12-19", "2027-01-04"],
-    ["paid on the day and confirmed", "2026-12-21", "2026-12-21", "2027-01-04"],
+    ["paid early", "2026-12-19", "2026-12-19", "2027-01-04"],
+    ["paid on the day", "2026-12-21", "2026-12-21", "2027-01-04"],
     ["paid late: no payout is skipped", "2026-12-23", "2026-12-23", "2027-01-04"],
-    ["an old confirmed payout", "2026-11-23", "2026-12-19", "2026-12-21"],
+    ["an old payout", "2026-11-23", "2026-12-19", "2026-12-21"],
   ])("%s", (_name, paidOn, today, expected) => expect(nextPayoutDate(paidOn, today)).toBe(expected));
 });

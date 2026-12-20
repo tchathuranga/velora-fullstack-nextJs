@@ -2,14 +2,15 @@ import { audit } from "@/server/audit";
 import { requireAdmin } from "@/server/auth";
 import { withTransaction } from "@/server/db";
 import { isUuid, notFound, ok, parseBody, route } from "@/server/http";
-import { negativeBalances, settleNegativeBalance } from "@/server/payments";
+import { negativeBalances, setSellingLimited, settleNegativeBalance } from "@/server/payments";
 import { sendWonMessage } from "@/server/support";
 import { balanceActionSchema } from "@/server/validation";
 
 /**
  *   settled     "Received Negative Balance": the seller paid what they owed; the balance returns to zero.
  *   limit       "Limit Selling": the store's listings are hidden and can't be bought until reactivated.
- *   reactivate  "Reactivate Selling".
+ *               Only after the 7 days to settle are over.
+ *   reactivate  "Reactivate Selling", once the balance is settled.
  */
 export const POST = route(async (req, ctx: RouteContext<"/api/admin/balances/[storeId]">) => {
   const session = await requireAdmin(req);
@@ -24,11 +25,7 @@ export const POST = route(async (req, ctx: RouteContext<"/api/admin/balances/[st
       return;
     }
     const limit = action === "limit";
-    const { rowCount } = await db.query(
-      `UPDATE stores SET selling_limited_at = CASE WHEN $2 THEN COALESCE(selling_limited_at, now()) END WHERE id = $1`,
-      [storeId, limit],
-    );
-    if (rowCount === 0) throw notFound("Store not found.");
+    if (!(await setSellingLimited(db, storeId, limit))) return; // another admin already did
     await sendWonMessage(
       { storeId },
       {

@@ -69,6 +69,7 @@ export interface CreateStoreInput {
   businessName: string;
   fullName: string;
   address: string;
+  city: string;
   telephone: string;
   email: string;
   aboutStore: string;
@@ -170,6 +171,8 @@ export interface ReportGroup {
   storeName: string;
   storeSlug: string;
   count: number;
+  /** How many of them no admin has reviewed yet. */
+  toReview: number;
   reports: PurchaseReport[];
 }
 
@@ -203,6 +206,9 @@ const CASE_CHANGES = ["Cases", "Orders", "Order", "Conversations", "Payments", "
 
 type SessionResponse = { user: AuthUser | null };
 
+/** A mutation's result, or null when it failed: the page that sent it shows the error, so the cache is just left alone. */
+const settled = <T>(queryFulfilled: PromiseLike<T>): Promise<T | null> => Promise.resolve(queryFulfilled).catch(() => null);
+
 export const api = createApi({
   reducerPath: "api",
   baseQuery: fetchBaseQuery({ baseUrl: "/api" }),
@@ -229,8 +235,8 @@ export const api = createApi({
       transformResponse: (res: SessionResponse) => res.user,
       invalidatesTags: [...USER_TAGS],
       onQueryStarted: async (_arg, { dispatch, queryFulfilled }) => {
-        const { data } = await queryFulfilled;
-        dispatch(api.util.upsertQueryData("getSession", undefined, data));
+        const result = await settled(queryFulfilled);
+        if (result) dispatch(api.util.upsertQueryData("getSession", undefined, result.data));
       },
     }),
     register: build.mutation<AuthUser | null, RegisterInput>({
@@ -238,8 +244,8 @@ export const api = createApi({
       transformResponse: (res: SessionResponse) => res.user,
       invalidatesTags: [...USER_TAGS],
       onQueryStarted: async (_arg, { dispatch, queryFulfilled }) => {
-        const { data } = await queryFulfilled;
-        dispatch(api.util.upsertQueryData("getSession", undefined, data));
+        const result = await settled(queryFulfilled);
+        if (result) dispatch(api.util.upsertQueryData("getSession", undefined, result.data));
       },
     }),
     adminLogin: build.mutation<AuthUser | null, { username: string; password: string }>({
@@ -247,24 +253,23 @@ export const api = createApi({
       transformResponse: (res: SessionResponse) => res.user,
       invalidatesTags: [...USER_TAGS],
       onQueryStarted: async (_arg, { dispatch, queryFulfilled }) => {
-        const { data } = await queryFulfilled;
-        dispatch(api.util.upsertQueryData("getSession", undefined, data));
+        const result = await settled(queryFulfilled);
+        if (result) dispatch(api.util.upsertQueryData("getSession", undefined, result.data));
       },
     }),
     logout: build.mutation<{ ok: true }, void>({
       query: () => ({ url: "/auth/logout", method: "POST" }),
       invalidatesTags: [...USER_TAGS],
       onQueryStarted: async (_arg, { dispatch, queryFulfilled }) => {
-        await queryFulfilled;
-        dispatch(api.util.upsertQueryData("getSession", undefined, null));
+        if (await settled(queryFulfilled)) dispatch(api.util.upsertQueryData("getSession", undefined, null));
       },
     }),
     saveAddress: build.mutation<AuthUser | null, Address>({
       query: (body) => ({ url: "/account/address", method: "PUT", body }),
       transformResponse: (res: SessionResponse) => res.user,
       onQueryStarted: async (_arg, { dispatch, queryFulfilled }) => {
-        const { data } = await queryFulfilled;
-        dispatch(api.util.upsertQueryData("getSession", undefined, data));
+        const result = await settled(queryFulfilled);
+        if (result) dispatch(api.util.upsertQueryData("getSession", undefined, result.data));
       },
     }),
 
@@ -272,8 +277,8 @@ export const api = createApi({
       query: (body) => ({ url: "/account/profile", method: "PATCH", body }),
       transformResponse: (res: SessionResponse) => res.user,
       onQueryStarted: async (_arg, { dispatch, queryFulfilled }) => {
-        const { data } = await queryFulfilled;
-        dispatch(api.util.upsertQueryData("getSession", undefined, data));
+        const result = await settled(queryFulfilled);
+        if (result) dispatch(api.util.upsertQueryData("getSession", undefined, result.data));
       },
     }),
 
@@ -288,6 +293,11 @@ export const api = createApi({
       query: (body) => ({ url: "/stores/mine", method: "PATCH", body }),
       transformResponse: (res: { store: Store | null }) => res.store,
       invalidatesTags: ["MyStore", "Stores"],
+    }),
+    updateStoreCity: build.mutation<Store | null, string>({
+      query: (city) => ({ url: "/stores/mine", method: "PATCH", body: { city } }),
+      transformResponse: (res: { store: Store | null }) => res.store,
+      invalidatesTags: ["MyStore"],
     }),
     createStore: build.mutation<Store, CreateStoreInput>({
       query: (body) => ({ url: "/stores", method: "POST", body }),
@@ -466,7 +476,8 @@ export const api = createApi({
       { conversationId: string; text: string; images?: string[]; productId?: string; orderId?: string }
     >({
       query: ({ conversationId, ...body }) => ({ url: `/conversations/${conversationId}/messages`, method: "POST", body }),
-      invalidatesTags: ["Conversations"],
+      // Writing to the other side also moves an open refund request on.
+      invalidatesTags: ["Conversations", "Cases", "Orders", "Order"],
     }),
 
     // ───────────── Notifications ─────────────
@@ -489,16 +500,16 @@ export const api = createApi({
       query: (productId) => ({ url: "/wishlist", method: "POST", body: { productId } }),
       transformResponse: (res: { productIds: string[] }) => res.productIds,
       onQueryStarted: async (_arg, { dispatch, queryFulfilled }) => {
-        const { data } = await queryFulfilled;
-        dispatch(api.util.upsertQueryData("getWishlist", undefined, data));
+        const result = await settled(queryFulfilled);
+        if (result) dispatch(api.util.upsertQueryData("getWishlist", undefined, result.data));
       },
     }),
     mergeWishlist: build.mutation<string[], string[]>({
       query: (productIds) => ({ url: "/wishlist", method: "PUT", body: { productIds } }),
       transformResponse: (res: { productIds: string[] }) => res.productIds,
       onQueryStarted: async (_arg, { dispatch, queryFulfilled }) => {
-        const { data } = await queryFulfilled;
-        dispatch(api.util.upsertQueryData("getWishlist", undefined, data));
+        const result = await settled(queryFulfilled);
+        if (result) dispatch(api.util.upsertQueryData("getWishlist", undefined, result.data));
       },
     }),
 
@@ -555,6 +566,10 @@ export const api = createApi({
       invalidatesTags: ["Balances", "Payments", "Products", "Stores"],
     }),
     getPurchaseReports: build.query<ReportGroup[], void>({ query: () => "/admin/reports", providesTags: ["Reports"] }),
+    reviewPurchaseReport: build.mutation<{ reviewed: boolean }, { id: string; reviewed: boolean; note: string }>({
+      query: ({ id, ...body }) => ({ url: `/admin/reports/${id}`, method: "PATCH", body }),
+      invalidatesTags: ["Reports"],
+    }),
 
     // ───────────── Seller payments ─────────────
     getSellerPayments: build.query<PaymentOverview, void>({ query: () => "/seller/payments", providesTags: ["SellerPayments"] }),
@@ -581,6 +596,10 @@ export const api = createApi({
     caseAction: build.mutation<OrderCase & { conversationId?: string }, { id: string } & CaseActionInput>({
       query: ({ id, ...body }) => ({ url: `/cases/${encodeURIComponent(id)}/actions`, method: "POST", body }),
       invalidatesTags: [...CASE_CHANGES],
+    }),
+    startEnquiry: build.mutation<{ conversationId: string }, { orderId: string; itemId: string }>({
+      query: ({ orderId, itemId }) => ({ url: `/orders/${encodeURIComponent(orderId)}/items/${itemId}/enquiry`, method: "POST" }),
+      invalidatesTags: ["Orders", "Order", "Conversations"],
     }),
     confirmItemReceived: build.mutation<{ received: true }, { orderId: string; itemId: string }>({
       query: ({ orderId, itemId }) => ({ url: `/orders/${encodeURIComponent(orderId)}/items/${itemId}/received`, method: "POST" }),
@@ -658,6 +677,7 @@ export const {
   useGetConversationsQuery,
   useUpdateProfileImagesMutation,
   useUpdateStoreImagesMutation,
+  useUpdateStoreCityMutation,
   useStartConversationMutation,
   useGetSupportConversationsQuery,
   useOpenSupportConversationMutation,
@@ -681,6 +701,7 @@ export const {
   useGetNegativeBalancesQuery,
   useBalanceActionMutation,
   useGetPurchaseReportsQuery,
+  useReviewPurchaseReportMutation,
   useGetSellerPaymentsQuery,
   useConfirmPayoutReceivedMutation,
   useGetCasesQuery,
@@ -688,6 +709,7 @@ export const {
   useOpenCaseMutation,
   useCaseActionMutation,
   useConfirmItemReceivedMutation,
+  useStartEnquiryMutation,
   useReportPurchaseMutation,
   useGetFollowQuery,
   useSetFollowMutation,

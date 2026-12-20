@@ -15,6 +15,7 @@ import {
   useStartConversationMutation,
 } from "@/Redux/api";
 import { useProducts } from "@/context/ProductsContext";
+import { RefundChatPanel } from "@/components/cases/RefundChatPanel";
 import { ConversationList } from "@/components/messages/ConversationList";
 import { ChatWindow } from "@/components/messages/ChatWindow";
 import { Button } from "@/components/ui/Button";
@@ -112,6 +113,7 @@ function BuyerMessagesInner() {
             title={active.support ? "Won.lk Support" : active.storeName}
             subtitle={active.support ? "Messages from Won.lk. Send your payment receipt and transaction details to our team here." : undefined}
             notice={!active.support && active.storeOnVacation ? "This seller is currently on vacation." : undefined}
+            panel={active.support ? undefined : <RefundChatPanel storeId={active.storeId} />}
             messages={active.messages}
             viewerRole="buyer"
             onSend={async ({ text, images }) => {

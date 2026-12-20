@@ -10,6 +10,7 @@ const ORDER_COLUMNS = `o.id, o.buyer_id, u.username AS buyer_username, o.buyer_n
 const ITEM_COLUMNS = `oi.id, oi.order_id, oi.product_id, oi.store_id, oi.title, oi.price, oi.quantity, oi.icon, oi.variation,
   oi.variation_id, oi.shipping_cost, sh.tracking_number, sh.courier_name, to_char(oi.ship_by, 'YYYY-MM-DD') AS ship_by,
   to_char(oi.estimated_delivery, 'YYYY-MM-DD') AS estimated_delivery, oi.cancelled_at, oi.received_confirmed_at,
+  oi.not_received_at, oi.not_received_reply_by,
   (t.payment_method = 'cod' OR COALESCE(t.confirmed, false)) AS payment_received,
   COALESCE((SELECT jsonb_agg(jsonb_build_object('id', c.id, 'kind', c.kind, 'status', c.status, 'resolution', c.resolution)
                              ORDER BY c.created_at DESC)

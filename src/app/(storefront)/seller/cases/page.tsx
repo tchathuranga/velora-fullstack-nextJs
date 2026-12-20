@@ -6,12 +6,12 @@ import { useRouter, useSearchParams } from "next/navigation";
 import clsx from "clsx";
 import { skipToken } from "@reduxjs/toolkit/query";
 import { useAuth } from "@/context/AuthContext";
-import { CaseDetails, CaseStatusBadge, DeadlineNotice } from "@/components/cases/CaseBits";
+import { CaseConversation, CaseDetails, CaseStatusBadge, DeadlineNotice } from "@/components/cases/CaseBits";
 import { Button } from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
 import { PageLoader } from "@/components/ui/PageLoader";
 import { formatDate } from "@/lib/utils";
-import { getErrorMessage, useCaseActionMutation, useGetCasesQuery } from "@/Redux/api";
+import { getErrorMessage, useCaseActionMutation, useGetCaseQuery, useGetCasesQuery } from "@/Redux/api";
 import type { CaseKind, OrderCase } from "@/types";
 
 function ShipmentForm({ submitLabel, onSubmit, busy }: { submitLabel: string; busy: boolean; onSubmit: (v: { trackingNumber: string; courierName: string }) => void }) {
@@ -34,6 +34,12 @@ function ShipmentForm({ submitLabel, onSubmit, busy }: { submitLabel: string; bu
       </Button>
     </form>
   );
+}
+
+/** The messages are only loaded for the request that is open on the page. */
+function SellerConversation({ id }: { id: string }) {
+  const { data } = useGetCaseQuery(id, { pollingInterval: 30_000 });
+  return data ? <CaseConversation c={data} viewer="seller" /> : null;
 }
 
 function SellerCaseActions({ c }: { c: OrderCase }) {
@@ -107,14 +113,20 @@ function SellerCaseActions({ c }: { c: OrderCase }) {
   } else if (c.kind === "refund" && c.status === "open") {
     body = (
       <div className="flex flex-wrap gap-2">
-        {!c.buyerContinued && (
-          <Button variant="outline" disabled={isLoading} onClick={() => run({ id: c.id, action: "message_buyer" })}>
+        {!c.buyerContinued && !c.escalated && (
+          <Button variant="outline" disabled={isLoading || !c.trackingNumber} onClick={() => run({ id: c.id, action: "message_buyer" })}>
             Message to buyer
           </Button>
         )}
         <Button disabled={isLoading} onClick={() => run({ id: c.id, action: "accept" })}>
           Issue refund
         </Button>
+        {!c.buyerContinued && !c.escalated && !c.trackingNumber && (
+          <p className="w-full text-sm text-amber-700">
+            This order has not been shipped. Add the tracking details to the order before messaging the buyer about this request, or issue the
+            refund.
+          </p>
+        )}
         {c.buyerContinued && <p className="w-full text-sm text-[var(--color-muted)]">The buyer chose to continue the refund process.</p>}
       </div>
     );
@@ -131,9 +143,13 @@ function SellerCaseActions({ c }: { c: OrderCase }) {
         <Button disabled={isLoading} onClick={() => run({ id: c.id, action: "accept" })}>
           Accept the return and full refund the buyer
         </Button>
-        <Button variant="outline" disabled={isLoading} onClick={() => run({ id: c.id, action: "rearrange" })}>
-          Re-arrange the package again
-        </Button>
+        {c.escalated ? (
+          <p className="w-full text-sm text-slate-700">You can still accept the return, but the package can no longer be re-arranged.</p>
+        ) : (
+          <Button variant="outline" disabled={isLoading} onClick={() => run({ id: c.id, action: "rearrange" })}>
+            Re-arrange the package again
+          </Button>
+        )}
       </div>
     );
   } else if (c.kind === "return" && c.status === "rearranging") {
@@ -145,6 +161,16 @@ function SellerCaseActions({ c }: { c: OrderCase }) {
         <ShipmentForm busy={isLoading} submitLabel="Upload new tracking details" onSubmit={(v) => run({ id: c.id, action: "rearranged", ...v })} />
       </div>
     );
+  } else if (c.resolution === "rearranged") {
+    body = (
+      <div className="space-y-2 rounded-lg bg-green-50 p-4 text-sm text-[var(--color-success)]">
+        <p>Dear Seller,</p>
+        <p>Thank you for re-arranging the package and successfully handing it over to the courier.</p>
+        <p>Your new tracking details have been successfully submitted. The buyer can now view the updated shipment information.</p>
+        <p>Thank you for your cooperation.</p>
+        <p className="font-semibold">Won.lk Customer Support Team</p>
+      </div>
+    );
   } else if (c.status === "awaiting_return_shipment") {
     body = <p className="text-sm text-slate-700">The buyer has been asked to send the package back to you.</p>;
   } else if (c.status === "awaiting_bank_details" || c.status === "awaiting_admin_refund") {
@@ -153,7 +179,7 @@ function SellerCaseActions({ c }: { c: OrderCase }) {
 
   return (
     <div className="space-y-3">
-      <DeadlineNotice c={c} />
+      <DeadlineNotice c={c} viewer="seller" />
       {body}
       {error && <p className="text-sm text-[var(--color-danger)]">{error}</p>}
     </div>
@@ -223,6 +249,7 @@ function SellerCasesInner() {
             <>
               <SellerCaseActions key={selected.id} c={selected} />
               <CaseDetails c={selected} viewer="seller" />
+              {selected.kind === "refund" && <SellerConversation id={selected.id} />}
               <div className="flex gap-4 border-t border-[var(--color-border)] pt-4 text-sm">
                 <Link href={`/seller/orders/${selected.orderId}`} className="link-blue font-medium">
                   Open order

@@ -5,6 +5,7 @@ import { Store as StoreIcon } from "lucide-react";
 import { Store } from "@/types";
 import { ContactSellerButton } from "@/components/store/ContactSellerButton";
 import { FollowButton } from "@/components/store/FollowButton";
+import { StoreCity } from "@/components/store/StoreCity";
 import { CoverImage } from "@/components/ui/CoverImage";
 import { ImageUploadButton } from "@/components/ui/ImageUploadButton";
 import { useAuth } from "@/context/AuthContext";
@@ -63,6 +64,7 @@ export function StoreHeader({ store }: { store: Store }) {
             </p>
           )}
           <p className="text-sm text-[var(--color-muted)]">{store.address}</p>
+          {isOwner && <StoreCity city={store.city} />}
           {imageError && <p className="mt-1 text-sm text-[var(--color-danger)]">{imageError}</p>}
         </div>
         <div className="flex flex-wrap items-center gap-2">

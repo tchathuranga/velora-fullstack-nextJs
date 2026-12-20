@@ -9,7 +9,8 @@ export default defineConfig({
     globalSetup: ["tests/global-setup.ts"],
     // One shared throwaway schema, so test files run one at a time.
     fileParallelism: false,
-    testTimeout: 20_000,
-    hookTimeout: 60_000,
+    // The database is remote (hundreds of milliseconds per query), so long flows legitimately take a minute or two.
+    testTimeout: 180_000,
+    hookTimeout: 180_000,
   },
 });

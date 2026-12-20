@@ -13,10 +13,13 @@ export const countsTowardsFunds = (t: SellerTransaction) =>
 /** A sale that ended with the buyer's order cancellation request (CNL-). */
 const orderCanceled = (t: SellerTransaction) => t.status !== "active" && Boolean(t.caseId?.startsWith("CNL-"));
 
+/** A payment held or refunded because of a refund request or a return goes by that request's own number. */
+const refundCaseId = (t: SellerTransaction) => ((t.onHold || t.status === "refunded") && /^(REF|RET)-/.test(t.caseId ?? "") ? t.caseId : null);
+
 function StatusTag({ t }: { t: SellerTransaction }) {
   if (t.status === "refunded") return <span className="font-semibold text-[var(--color-danger)]">Refunded</span>;
   if (t.status === "cancelled") return <span className="font-semibold text-slate-500">Cancelled</span>;
-  if (t.onHold) return <span className="font-semibold text-[var(--color-danger)]">On hold</span>;
+  if (t.onHold) return <span className="font-semibold text-[var(--color-danger)]">On hold{t.payoutId && " (already paid out)"}</span>;
   if (t.paymentMethod === "bank_transfer" && !t.confirmed) return <span className="font-semibold text-amber-600">Awaiting payment</span>;
   return null;
 }
@@ -114,7 +117,10 @@ function Table({
             )}
             {rows.map((t) => (
               <tr key={t.id} className={rowClass(t)}>
-                <td className="px-3 py-2 font-mono text-xs">{t.id}</td>
+                <td className="px-3 py-2 font-mono text-xs">
+                  {refundCaseId(t) && <span className="block font-semibold">{refundCaseId(t)}</span>}
+                  {t.id}
+                </td>
                 <td className="px-3 py-2 whitespace-nowrap">{dateOf(t.createdAt)}</td>
                 <td className="px-3 py-2 whitespace-nowrap">{timeOf(t.createdAt)}</td>
                 <td className="px-3 py-2">
@@ -124,7 +130,7 @@ function Table({
                   </span>
                   <span className="text-xs text-[var(--color-muted)]">
                     {t.orderId}
-                    {t.caseId && ` · ${t.caseId}`}
+                    {t.caseId && !refundCaseId(t) && ` · ${t.caseId}`}
                   </span>
                   {admin && !bank && (
                     <span className="block text-xs">
