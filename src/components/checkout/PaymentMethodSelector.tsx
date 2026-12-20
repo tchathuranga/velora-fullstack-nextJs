@@ -9,7 +9,7 @@ const options: { value: PaymentMethod; title: string; description: string; icon:
     value: "bank_transfer",
     title: "Bank transfer",
     description:
-      "After placing your order, you will be able to see our bank details. You can transfer the payment to our bank account and send the payment receipt to the WhatsApp number provided on the order confirmation page.",
+      "After placing your order, you will be able to see our bank details. You can transfer the payment to our bank account and send your payment details to our team through the Message Center using the 'Send Payment Details' button on the order confirmation page.",
     icon: Banknote,
   },
   {

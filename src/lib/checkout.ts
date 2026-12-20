@@ -27,6 +27,8 @@ export interface CheckoutLine {
   deliveryTime: string;
   /** The listing was ended, removed, or this variation no longer exists. */
   unavailable: boolean;
+  /** The seller is on vacation, so it can't be bought right now. */
+  onVacation: boolean;
 }
 
 export const cartKey = (productId: string, variationId?: string | null) => `${productId}|${variationId ?? ""}`;
@@ -53,6 +55,7 @@ export function buildLine(item: CartItem, product: Product | undefined): Checkou
     handlingTime: product?.handlingTime ?? "",
     deliveryTime: product?.deliveryTime ?? "",
     unavailable: !product || variationGone,
+    onVacation: Boolean(product?.storeOnVacation),
   };
 }
 

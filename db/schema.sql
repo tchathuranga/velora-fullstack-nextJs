@@ -823,3 +823,362 @@ ALTER TABLE stores ADD CONSTRAINT stores_bank_details_present CHECK (bank_detail
 
 -- ── 4. admin-uploaded category photo (falls back to the built-in themed photo when null) ───────────────────────────────
 ALTER TABLE categories ADD COLUMN IF NOT EXISTS image_url text;
+
+
+-- ── 5. sale pricing per variation ────────────────────────────────────────────────────────────────────────────────────
+-- A variant can carry its own original price (compare_at_price). The sale end date stays on the listing (products.sale_ends_at).
+-- The listing's headline compare_at_price follows the variant that sets the headline price, so cards and the "sale" tag work.
+ALTER TABLE product_variants ADD COLUMN IF NOT EXISTS compare_at_price numeric(12,2) CHECK (compare_at_price IS NULL OR compare_at_price > 0);
+
+CREATE OR REPLACE FUNCTION sync_product_from_variants() RETURNS trigger LANGUAGE plpgsql AS $fn$
+DECLARE pid uuid := COALESCE(NEW.product_id, OLD.product_id);
+BEGIN
+  UPDATE products p SET quantity = v.total, price = v.cheapest, compare_at_price = v.cheapest_compare
+    FROM (SELECT sum(quantity)::integer AS total, min(price) AS cheapest,
+                 (SELECT x.compare_at_price FROM product_variants x
+                   WHERE x.product_id = pid AND x.price = (SELECT min(price) FROM product_variants WHERE product_id = pid)
+                   ORDER BY (x.compare_at_price IS NULL), x.position LIMIT 1) AS cheapest_compare
+            FROM product_variants WHERE product_id = pid HAVING count(*) > 0) v
+   WHERE p.id = pid AND (p.quantity IS DISTINCT FROM v.total OR p.price IS DISTINCT FROM v.cheapest
+                         OR p.compare_at_price IS DISTINCT FROM v.cheapest_compare);
+  RETURN NULL;
+END
+$fn$;
+
+CREATE OR REPLACE FUNCTION product_variations_json(pid uuid) RETURNS jsonb LANGUAGE sql STABLE AS $fn$
+  SELECT CASE WHEN NOT EXISTS (SELECT 1 FROM product_variants WHERE product_id = pid) THEN NULL ELSE jsonb_build_object(
+    'attributes', COALESCE((
+      SELECT jsonb_agg(jsonb_build_object('name', a.name, 'options', COALESCE((
+               SELECT jsonb_agg(o.value ORDER BY o.position, o.value) FROM product_variation_options o WHERE o.attribute_id = a.id
+             ), '[]'::jsonb)) ORDER BY a.position, a.name)
+        FROM product_variation_attributes a WHERE a.product_id = pid
+    ), '[]'::jsonb),
+    'images', COALESCE((
+      SELECT jsonb_object_agg(t.value, t.urls) FROM (
+        SELECT o.value, jsonb_agg(i.url ORDER BY i.position) AS urls
+          FROM product_variation_options o
+          JOIN product_variation_attributes a ON a.id = o.attribute_id AND a.product_id = pid
+          JOIN product_variation_option_images i ON i.option_id = o.id
+         GROUP BY o.value) t
+    ), '{}'::jsonb),
+    'combinations', (
+      SELECT jsonb_agg(jsonb_build_object(
+               'id', v.id, 'price', v.price, 'quantity', v.quantity,
+               'values', COALESCE((
+                  SELECT jsonb_object_agg(a.name, o.value)
+                    FROM product_variant_options vo
+                    JOIN product_variation_attributes a ON a.id = vo.attribute_id
+                    JOIN product_variation_options o ON o.id = vo.option_id
+                   WHERE vo.product_id = v.product_id AND vo.variant_id = v.id
+               ), '{}'::jsonb))
+             || CASE WHEN v.compare_at_price IS NOT NULL AND v.compare_at_price > v.price
+                          AND (SELECT p.sale_ends_at IS NULL OR p.sale_ends_at > now() FROM products p WHERE p.id = pid)
+                     THEN jsonb_build_object('compareAtPrice', v.compare_at_price) ELSE '{}'::jsonb END
+             ORDER BY v.position, v.id)
+        FROM product_variants v WHERE v.product_id = pid
+    )
+  ) END
+$fn$;
+
+CREATE OR REPLACE FUNCTION replace_product_variations(pid uuid, v jsonb) RETURNS void LANGUAGE plpgsql AS $fn$
+DECLARE
+  attr jsonb; combo jsonb; kv record;
+  a_pos integer := 0; o_pos integer; v_pos integer := 0;
+  attr_id uuid; opt_id uuid;
+  attr_names text[] := '{}';
+  keep_ids text[];
+BEGIN
+  IF v IS NULL OR jsonb_typeof(v) <> 'object' OR COALESCE(jsonb_array_length(v->'combinations'), 0) = 0 THEN
+    DELETE FROM product_variants WHERE product_id = pid;
+    DELETE FROM product_variation_attributes WHERE product_id = pid;
+    RETURN;
+  END IF;
+
+  SELECT array_agg(c->>'id') INTO keep_ids FROM jsonb_array_elements(v->'combinations') c;
+  DELETE FROM product_variants WHERE product_id = pid AND id <> ALL (keep_ids);
+
+  FOR attr IN SELECT * FROM jsonb_array_elements(COALESCE(v->'attributes', '[]'::jsonb)) LOOP
+    INSERT INTO product_variation_attributes (product_id, name, position) VALUES (pid, attr->>'name', a_pos)
+      ON CONFLICT (product_id, name) DO UPDATE SET position = EXCLUDED.position
+      RETURNING id INTO attr_id;
+    attr_names := attr_names || (attr->>'name');
+    o_pos := 0;
+    FOR kv IN SELECT jsonb_array_elements_text(COALESCE(attr->'options', '[]'::jsonb)) AS value LOOP
+      INSERT INTO product_variation_options (attribute_id, value, position) VALUES (attr_id, kv.value, o_pos)
+        ON CONFLICT (attribute_id, value) DO UPDATE SET position = EXCLUDED.position;
+      o_pos := o_pos + 1;
+    END LOOP;
+    DELETE FROM product_variation_options
+     WHERE attribute_id = attr_id
+       AND value <> ALL (ARRAY(SELECT jsonb_array_elements_text(COALESCE(attr->'options', '[]'::jsonb))));
+    a_pos := a_pos + 1;
+  END LOOP;
+  DELETE FROM product_variation_attributes WHERE product_id = pid AND name <> ALL (attr_names);
+
+  FOR combo IN SELECT * FROM jsonb_array_elements(v->'combinations') LOOP
+    INSERT INTO product_variants (product_id, id, price, compare_at_price, quantity, position)
+      VALUES (pid, combo->>'id', (combo->>'price')::numeric, NULLIF(combo->>'compareAtPrice', '')::numeric, (combo->>'quantity')::integer, v_pos)
+      ON CONFLICT (product_id, id) DO UPDATE SET price = EXCLUDED.price, compare_at_price = EXCLUDED.compare_at_price,
+        quantity = EXCLUDED.quantity, position = EXCLUDED.position;
+    DELETE FROM product_variant_options WHERE product_id = pid AND variant_id = combo->>'id';
+    FOR kv IN SELECT key, value FROM jsonb_each_text(COALESCE(combo->'values', '{}'::jsonb)) LOOP
+      SELECT id INTO attr_id FROM product_variation_attributes WHERE product_id = pid AND name = kv.key;
+      IF attr_id IS NULL THEN
+        INSERT INTO product_variation_attributes (product_id, name, position)
+          VALUES (pid, kv.key, COALESCE((SELECT max(position) + 1 FROM product_variation_attributes WHERE product_id = pid), 0))
+          RETURNING id INTO attr_id;
+      END IF;
+      SELECT id INTO opt_id FROM product_variation_options WHERE attribute_id = attr_id AND value = kv.value;
+      IF opt_id IS NULL THEN
+        INSERT INTO product_variation_options (attribute_id, value, position)
+          VALUES (attr_id, kv.value, COALESCE((SELECT max(position) + 1 FROM product_variation_options WHERE attribute_id = attr_id), 0))
+          RETURNING id INTO opt_id;
+      END IF;
+      INSERT INTO product_variant_options (product_id, variant_id, attribute_id, option_id) VALUES (pid, combo->>'id', attr_id, opt_id);
+    END LOOP;
+    v_pos := v_pos + 1;
+  END LOOP;
+
+  DELETE FROM product_variation_option_images
+   WHERE option_id IN (SELECT o.id FROM product_variation_options o
+                         JOIN product_variation_attributes a ON a.id = o.attribute_id AND a.product_id = pid);
+  FOR kv IN SELECT key, value FROM jsonb_each(COALESCE(v->'images', '{}'::jsonb)) LOOP
+    INSERT INTO product_variation_option_images (option_id, url, position)
+    SELECT o.id, u.url, u.ord - 1
+      FROM product_variation_options o
+      JOIN product_variation_attributes a ON a.id = o.attribute_id AND a.product_id = pid
+      CROSS JOIN LATERAL jsonb_array_elements_text(
+        CASE WHEN jsonb_typeof(kv.value) = 'array' THEN kv.value ELSE jsonb_build_array(kv.value) END
+      ) WITH ORDINALITY AS u(url, ord)
+     WHERE o.value = kv.key;
+  END LOOP;
+END
+$fn$;
+
+
+-- ── 6. separate mobile banner image (phones use it when set, otherwise the main image) ─────────────────────────────────
+ALTER TABLE banners ADD COLUMN IF NOT EXISTS mobile_image_url text;
+
+
+-- ── 7. notification kinds for sellers' return / refund / cancellation requests ───────────────────────────────────────
+ALTER TABLE notifications DROP CONSTRAINT IF EXISTS notifications_type_check;
+ALTER TABLE notifications ADD CONSTRAINT notifications_type_check
+  CHECK (type IN ('message', 'order', 'return', 'refund', 'cancellation'));
+
+-- ── 8. support conversations: a buyer talking to the won.lk admin team (no store) ───────────────────────────────────
+-- A conversation with store_id NULL is the buyer's single support thread; admins reply in it. Bank-transfer buyers send
+-- their payment details here, with the order attached to the message.
+ALTER TABLE conversations ALTER COLUMN store_id DROP NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS conversations_support_buyer_key ON conversations (buyer_id) WHERE store_id IS NULL;
+ALTER TABLE messages DROP CONSTRAINT IF EXISTS messages_sender_check;
+ALTER TABLE messages ADD CONSTRAINT messages_sender_check CHECK (sender IN ('buyer', 'seller', 'admin'));
+
+
+-- ── 9. a permanent "Other" category, and an "Other" subcategory in every category (cannot be renamed or removed) ───────
+ALTER TABLE categories    ADD COLUMN IF NOT EXISTS is_protected boolean NOT NULL DEFAULT false;
+ALTER TABLE subcategories ADD COLUMN IF NOT EXISTS is_protected boolean NOT NULL DEFAULT false;
+
+-- Backfill: the "Other" category (always listed last), then "Other" under every category.
+INSERT INTO categories (name, slug, position, is_protected) VALUES ('Other', 'other', 1000000, true)
+  ON CONFLICT (slug) DO UPDATE SET name = 'Other', position = 1000000, is_protected = true;
+INSERT INTO subcategories (category_id, name, slug, position, is_protected)
+  SELECT c.id, 'Other', 'other', 1000000, true FROM categories c
+  ON CONFLICT (category_id, slug) DO UPDATE SET name = 'Other', position = 1000000, is_protected = true;
+
+-- The database itself refuses to rename or delete them (the API also answers with a friendly message).
+CREATE OR REPLACE FUNCTION categories_protect() RETURNS trigger LANGUAGE plpgsql AS $fn$
+BEGIN
+  IF OLD.is_protected THEN
+    IF TG_OP = 'DELETE' THEN RAISE EXCEPTION 'The "Other" category cannot be removed.'; END IF;
+    IF NEW.name IS DISTINCT FROM OLD.name OR NEW.slug IS DISTINCT FROM OLD.slug OR NEW.is_protected IS DISTINCT FROM OLD.is_protected THEN
+      RAISE EXCEPTION 'The "Other" category cannot be renamed.';
+    END IF;
+  END IF;
+  IF TG_OP = 'DELETE' THEN RETURN OLD; END IF;
+  RETURN NEW;
+END
+$fn$;
+DROP TRIGGER IF EXISTS categories_protect ON categories;
+CREATE TRIGGER categories_protect BEFORE UPDATE OR DELETE ON categories FOR EACH ROW EXECUTE FUNCTION categories_protect();
+
+CREATE OR REPLACE FUNCTION subcategories_protect() RETURNS trigger LANGUAGE plpgsql AS $fn$
+BEGIN
+  IF OLD.is_protected THEN
+    IF TG_OP = 'DELETE' THEN
+      -- Deleting a whole (non-protected) category removes its subcategories with it; deleting "Other" on its own is refused.
+      IF EXISTS (SELECT 1 FROM categories WHERE id = OLD.category_id) THEN RAISE EXCEPTION 'The "Other" subcategory cannot be removed.'; END IF;
+    ELSIF NEW.name IS DISTINCT FROM OLD.name OR NEW.slug IS DISTINCT FROM OLD.slug OR NEW.is_protected IS DISTINCT FROM OLD.is_protected
+          OR NEW.category_id IS DISTINCT FROM OLD.category_id THEN
+      RAISE EXCEPTION 'The "Other" subcategory cannot be renamed.';
+    END IF;
+  END IF;
+  IF TG_OP = 'DELETE' THEN RETURN OLD; END IF;
+  RETURN NEW;
+END
+$fn$;
+DROP TRIGGER IF EXISTS subcategories_protect ON subcategories;
+CREATE TRIGGER subcategories_protect BEFORE UPDATE OR DELETE ON subcategories FOR EACH ROW EXECUTE FUNCTION subcategories_protect();
+
+-- Every new category gets its "Other" subcategory automatically.
+CREATE OR REPLACE FUNCTION categories_add_other_sub() RETURNS trigger LANGUAGE plpgsql AS $fn$
+BEGIN
+  INSERT INTO subcategories (category_id, name, slug, position, is_protected) VALUES (NEW.id, 'Other', 'other', 1000000, true)
+    ON CONFLICT (category_id, slug) DO UPDATE SET name = 'Other', position = 1000000, is_protected = true;
+  RETURN NULL;
+END
+$fn$;
+DROP TRIGGER IF EXISTS categories_add_other_sub ON categories;
+CREATE TRIGGER categories_add_other_sub AFTER INSERT ON categories FOR EACH ROW EXECUTE FUNCTION categories_add_other_sub();
+
+-- ── 10. after-sales: cancellations, refunds, returns, follows, vacation mode, payout receipts ──────────────────────────
+-- Conversations come in three kinds:
+--   store           a buyer talking to a store (buyer_id, store_id)
+--   support         a buyer talking to the won.lk team (store_id NULL)
+--   seller_support  a seller talking to the won.lk team (buyer_id = the store's owner, store_id = the store)
+ALTER TABLE conversations ADD COLUMN IF NOT EXISTS kind text NOT NULL DEFAULT 'store';
+UPDATE conversations SET kind = 'support' WHERE store_id IS NULL AND kind <> 'support';
+ALTER TABLE conversations DROP CONSTRAINT IF EXISTS conversations_kind_check;
+ALTER TABLE conversations ADD CONSTRAINT conversations_kind_check
+  CHECK ((kind = 'support' AND store_id IS NULL) OR (kind IN ('store', 'seller_support') AND store_id IS NOT NULL));
+CREATE UNIQUE INDEX IF NOT EXISTS conversations_seller_support_key ON conversations (store_id) WHERE kind = 'seller_support';
+
+-- Won.lk system messages can carry a button ({ label, href }) and point at the case they are about.
+ALTER TABLE messages ADD COLUMN IF NOT EXISTS action  jsonb;
+ALTER TABLE messages ADD COLUMN IF NOT EXISTS case_id text;
+
+-- Notification kinds: followed stores' new listings, and payouts.
+ALTER TABLE notifications DROP CONSTRAINT IF EXISTS notifications_type_check;
+ALTER TABLE notifications ADD CONSTRAINT notifications_type_check
+  CHECK (type IN ('message', 'order', 'return', 'refund', 'cancellation', 'store', 'payment'));
+
+-- Stores: vacation mode hides listings and blocks purchases; admins can limit selling over an unpaid negative balance.
+ALTER TABLE stores ADD COLUMN IF NOT EXISTS vacation_mode      boolean NOT NULL DEFAULT false;
+ALTER TABLE stores ADD COLUMN IF NOT EXISTS selling_limited_at timestamptz;
+ALTER TABLE stores ADD COLUMN IF NOT EXISTS negative_since     timestamptz;   -- when the available funds went below zero
+
+CREATE TABLE IF NOT EXISTS store_follows (
+  buyer_id   uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  store_id   uuid NOT NULL REFERENCES stores(id) ON DELETE CASCADE,
+  notify     boolean NOT NULL DEFAULT true,   -- "new listing" notifications; can be muted without unfollowing
+  created_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (buyer_id, store_id)
+);
+CREATE INDEX IF NOT EXISTS store_follows_store_idx ON store_follows (store_id);
+
+-- Orders and their lines: cancellation, the delivery date promised at purchase, and the buyer confirming receipt.
+ALTER TABLE orders DROP CONSTRAINT IF EXISTS orders_status_check;
+ALTER TABLE orders ADD CONSTRAINT orders_status_check CHECK (status IN ('processing', 'shipped', 'delivered', 'cancelled'));
+ALTER TABLE order_items ADD COLUMN IF NOT EXISTS estimated_delivery    date;
+ALTER TABLE order_items ADD COLUMN IF NOT EXISTS cancelled_at          timestamptz;
+ALTER TABLE order_items ADD COLUMN IF NOT EXISTS received_confirmed_at timestamptz;
+UPDATE order_items oi
+   SET estimated_delivery = (o.created_at AT TIME ZONE 'Asia/Colombo')::date
+                            + COALESCE((SELECT p.handling_days_max + p.delivery_days_max FROM products p WHERE p.id = oi.product_id), 0)
+  FROM orders o
+ WHERE o.id = oi.order_id AND oi.estimated_delivery IS NULL;
+
+-- Payments: a line is 'cancelled' (no money moved) or 'refunded' (the buyer got their money back); both leave the balance.
+ALTER TABLE seller_transactions ADD COLUMN IF NOT EXISTS status    text NOT NULL DEFAULT 'active';
+ALTER TABLE seller_transactions ADD COLUMN IF NOT EXISTS closed_at timestamptz;
+ALTER TABLE seller_transactions DROP CONSTRAINT IF EXISTS seller_transactions_status_check;
+ALTER TABLE seller_transactions ADD CONSTRAINT seller_transactions_status_check CHECK (status IN ('active', 'cancelled', 'refunded'));
+
+-- Payouts: 'payout' = won.lk paid the seller (the seller confirms receipt); 'settlement' = the seller paid off a negative
+-- balance (amount below zero). Each closes a payout period: the payments and adjustments it covered point at it.
+ALTER TABLE seller_payouts ADD COLUMN IF NOT EXISTS kind        text NOT NULL DEFAULT 'payout';
+ALTER TABLE seller_payouts ADD COLUMN IF NOT EXISTS received_at timestamptz;
+ALTER TABLE seller_payouts DROP CONSTRAINT IF EXISTS seller_payouts_amount_check;
+ALTER TABLE seller_payouts DROP CONSTRAINT IF EXISTS seller_payouts_kind_check;
+ALTER TABLE seller_payouts ADD CONSTRAINT seller_payouts_kind_check
+  CHECK ((kind = 'payout' AND amount > 0) OR (kind = 'settlement' AND amount < 0));
+
+-- Cancellation (CNL-), refund for an item not received (REF-) and return (RET-) cases, one active case per order line.
+CREATE SEQUENCE IF NOT EXISTS order_case_seq START 10001;
+CREATE TABLE IF NOT EXISTS order_cases (
+  id                     text PRIMARY KEY,
+  kind                   text NOT NULL CHECK (kind IN ('cancel', 'refund', 'return')),
+  order_item_id          uuid NOT NULL REFERENCES order_items(id) ON DELETE CASCADE,
+  order_id               text NOT NULL REFERENCES orders(id) ON DELETE CASCADE,
+  store_id               uuid NOT NULL REFERENCES stores(id) ON DELETE CASCADE,
+  buyer_id               uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  status                 text NOT NULL DEFAULT 'open' CHECK (status IN (
+                           'open',                      -- waiting for the seller
+                           'awaiting_buyer',            -- refund: the seller wrote to the buyer, who must answer within 2 days
+                           'awaiting_return_shipment',  -- return accepted: the buyer sends the package back
+                           'awaiting_bank_details',     -- refund approved: the buyer gives the account to refund to
+                           'awaiting_admin_refund',     -- won.lk pays the refund
+                           'rearranging',               -- return: the seller sends the package again
+                           'completed', 'declined', 'closed', 'cancelled')),
+  payment_method         text NOT NULL CHECK (payment_method IN ('cod', 'bank_transfer')),
+  item_amount            numeric(12,2) NOT NULL,   -- price × quantity
+  shipping_cost          numeric(12,2) NOT NULL,
+  fee_amount             numeric(12,2) NOT NULL,   -- won.lk fee on the line
+  reason                 text NOT NULL DEFAULT '',
+  details                text NOT NULL DEFAULT '',
+  images                 jsonb NOT NULL DEFAULT '[]'::jsonb,
+  buyer_requirement      text,                     -- return: what the buyer asks for
+  refund_method          text CHECK (refund_method IN ('bank_transfer')),
+  approved_by            text CHECK (approved_by IN ('seller', 'admin')),
+  resolution             text,                     -- how it ended, e.g. 'refunded', 'declined_shipped', 'buyer_received'
+  seller_deadline        timestamptz,              -- after this, won.lk can step in
+  buyer_deadline         timestamptz,              -- refund: the buyer must answer the seller by then
+  buyer_continued        boolean NOT NULL DEFAULT false,
+  return_tracking_number text,
+  return_courier_name    text,
+  return_cost            numeric(12,2) CHECK (return_cost IS NULL OR return_cost >= 0),
+  seller_tracking_number text,                     -- decline (already shipped) or re-arranged package
+  seller_courier_name    text,
+  dispatch_by            date,                     -- return re-arrangement deadline
+  bank_details_enc       text,                     -- encrypted { accountHolder, accountNumber, bankName, branchName, telephone }
+  refund_amount          numeric(12,2),
+  closed_at              timestamptz,
+  created_at             timestamptz NOT NULL DEFAULT now(),
+  updated_at             timestamptz NOT NULL DEFAULT now()
+);
+CREATE UNIQUE INDEX IF NOT EXISTS order_cases_one_active_key ON order_cases (order_item_id)
+  WHERE status NOT IN ('completed', 'declined', 'closed', 'cancelled');
+CREATE INDEX IF NOT EXISTS order_cases_store_idx ON order_cases (store_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS order_cases_buyer_idx ON order_cases (buyer_id, created_at DESC);
+DROP TRIGGER IF EXISTS order_cases_set_updated_at ON order_cases;
+CREATE TRIGGER order_cases_set_updated_at BEFORE UPDATE ON order_cases FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+
+-- Money moved after a payment line was closed (e.g. a refund of a sale already paid out); counted in the next payout.
+CREATE TABLE IF NOT EXISTS seller_adjustments (
+  id         uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  store_id   uuid NOT NULL REFERENCES stores(id) ON DELETE CASCADE,
+  case_id    text REFERENCES order_cases(id) ON DELETE SET NULL,
+  amount     numeric(12,2) NOT NULL CHECK (amount <> 0),
+  note       text NOT NULL DEFAULT '',
+  payout_id  uuid REFERENCES seller_payouts(id) ON DELETE RESTRICT,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS seller_adjustments_store_idx ON seller_adjustments (store_id) WHERE payout_id IS NULL;
+
+-- Cash-on-delivery buyers report a purchase that never arrived (admins see them grouped by seller).
+CREATE TABLE IF NOT EXISTS purchase_reports (
+  id            uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  order_item_id uuid NOT NULL UNIQUE REFERENCES order_items(id) ON DELETE CASCADE,
+  buyer_id      uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  store_id      uuid NOT NULL REFERENCES stores(id) ON DELETE CASCADE,
+  issue         text NOT NULL,
+  created_at    timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS purchase_reports_store_idx ON purchase_reports (store_id, created_at DESC);
+
+-- ── 11. new listings added while the store is on vacation ────────────────────────────────────────────────────────────
+-- Set on a product listed during Vacation Mode; its followers are notified (and this is cleared) when the vacation ends.
+ALTER TABLE products ADD COLUMN IF NOT EXISTS announce_after_vacation boolean NOT NULL DEFAULT false;
+
+-- ── 12. "I haven't received the package": the enquiry before a refund, and reviewed purchase reports ──────────────────────
+-- The buyer chose "Message to seller" about a missing package (before applying for a refund). Once the seller has answered
+-- a shipped line, the buyer has until not_received_reply_by to write back; otherwise the package is taken as received.
+ALTER TABLE order_items ADD COLUMN IF NOT EXISTS not_received_at       timestamptz;
+ALTER TABLE order_items ADD COLUMN IF NOT EXISTS not_received_reply_by timestamptz;
+CREATE INDEX IF NOT EXISTS order_items_not_received_idx ON order_items (not_received_reply_by) WHERE not_received_reply_by IS NOT NULL;
+-- An admin looked at a reported purchase, with a note on what was done about it.
+ALTER TABLE purchase_reports ADD COLUMN IF NOT EXISTS reviewed_at timestamptz;
+ALTER TABLE purchase_reports ADD COLUMN IF NOT EXISTS review_note text NOT NULL DEFAULT '';
+
+-- ── 13. the seller's city ────────────────────────────────────────────────────────────────────────────────────────────
+-- Required when registering a store; empty for stores registered before that, until the seller adds it on their store page.
+ALTER TABLE stores ADD COLUMN IF NOT EXISTS city text NOT NULL DEFAULT '';

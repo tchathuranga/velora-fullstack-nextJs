@@ -68,6 +68,8 @@ export function OrderSummary({
 
               {line.unavailable ? (
                 <p className="mt-1 text-xs font-medium text-[var(--color-danger)]">This item is no longer available.</p>
+              ) : line.onVacation ? (
+                <p className="mt-1 text-xs font-medium text-amber-800">This seller is currently on vacation, so this item can&apos;t be bought right now.</p>
               ) : line.stock === 0 ? (
                 <p className="mt-1 text-xs font-medium text-[var(--color-danger)]">Out of stock</p>
               ) : line.quantity > line.stock ? (

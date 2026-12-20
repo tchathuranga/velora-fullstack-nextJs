@@ -1,8 +1,11 @@
+import { BANK_PAYMENT_HOURS } from "@/lib/cases";
+import { formatDays } from "@/lib/shipping";
 import { decryptBankDetails } from "./crypto";
 import type {
   Address,
   BankDetails,
   Banner,
+  CaseSummary,
   Buyer,
   Category,
   Conversation,
@@ -31,6 +34,7 @@ export interface StoreRow {
   business_name: string;
   full_name: string;
   address: string;
+  city: string;
   telephone: string;
   email: string;
   about_store: string;
@@ -49,27 +53,44 @@ export interface StoreRow {
   unsold_listings: number;
   orders: number;
   order_amount: number;
+  vacation_mode: boolean;
+  selling_limited_at: Date | null;
+  followers: number;
 }
 
-/** The encrypted form when there is one, else the legacy plaintext. */
-function readBank(encrypted: string | null, plain: BankDetails | null): BankDetails | null {
-  return encrypted ? decryptBankDetails<BankDetails>(encrypted) : plain;
+/**
+ * The encrypted form when there is one, else the legacy plaintext. "unreadable" when it can't be decrypted (e.g. saved under
+ * another BANK_DETAILS_KEY), so one store's details never fail a whole list or the store's own page.
+ */
+function readBank(storeId: string, encrypted: string | null, plain: BankDetails | null): BankDetails | null | "unreadable" {
+  if (!encrypted) return plain;
+  try {
+    return decryptBankDetails<BankDetails>(encrypted);
+  } catch (err) {
+    console.error(`[stores] Bank details of store ${storeId} can't be decrypted - was BANK_DETAILS_KEY changed?`, err instanceof Error ? err.message : err);
+    return "unreadable";
+  }
 }
 
 /** Select list shared by every store query; stats are computed live from products / order_items. */
 export const STORE_SELECT = `
-  s.id, s.slug, s.store_name, s.business_name, s.full_name, s.address, s.telephone, s.email, s.about_store,
+  s.id, s.slug, s.store_name, s.business_name, s.full_name, s.address, s.city, s.telephone, s.email, s.about_store,
   s.status, s.bank_details, s.bank_details_optional, s.bank_details_enc, s.bank_details_optional_enc, s.cover_color, s.profile_color, s.cover_image_url, s.profile_image_url, s.created_at,
   (SELECT count(*) FROM products p WHERE p.store_id = s.id AND p.status = 'active') AS active_listings,
   (SELECT count(*) FROM products p WHERE p.store_id = s.id AND p.status = 'ended') AS unsold_listings,
   (SELECT count(DISTINCT oi.order_id) FROM order_items oi WHERE oi.store_id = s.id) AS orders,
-  (SELECT COALESCE(sum(oi.price * oi.quantity), 0) FROM order_items oi WHERE oi.store_id = s.id) AS order_amount`;
+  (SELECT COALESCE(sum(oi.price * oi.quantity), 0) FROM order_items oi WHERE oi.store_id = s.id) AS order_amount,
+  s.vacation_mode, s.selling_limited_at,
+  (SELECT count(*) FROM store_follows f WHERE f.store_id = s.id)::int AS followers`;
 
 /**
  * `includePrivate` is for the store's owner and admins. Public responses keep the `Store` shape but blank
  * out contact / address / bank details so they never reach other visitors' browsers.
  */
 export function toStore(row: StoreRow, includePrivate: boolean): Store {
+  // Decrypted only for the owner and admins, so public responses never need the key.
+  const bank = includePrivate ? readBank(row.id, row.bank_details_enc, row.bank_details) : null;
+  const optional = includePrivate ? readBank(row.id, row.bank_details_optional_enc, row.bank_details_optional) : null;
   return {
     id: row.id,
     slug: row.slug,
@@ -82,6 +103,9 @@ export function toStore(row: StoreRow, includePrivate: boolean): Store {
     profileColor: row.profile_color,
     ...(row.cover_image_url ? { coverImage: row.cover_image_url } : {}),
     ...(row.profile_image_url ? { profileImage: row.profile_image_url } : {}),
+    vacationMode: row.vacation_mode,
+    sellingLimited: row.selling_limited_at !== null,
+    followers: row.followers,
     stats: {
       activeListings: row.active_listings,
       orders: row.orders,
@@ -90,13 +114,12 @@ export function toStore(row: StoreRow, includePrivate: boolean): Store {
     },
     fullName: includePrivate ? row.full_name : "",
     address: includePrivate ? row.address : "",
+    city: includePrivate ? row.city : "",
     telephone: includePrivate ? row.telephone : "",
     email: includePrivate ? row.email : "",
-    // Decrypted only for the owner and admins, so public responses never need the key.
-    bankDetails: includePrivate ? (readBank(row.bank_details_enc, row.bank_details) ?? EMPTY_BANK) : EMPTY_BANK,
-    ...(includePrivate && (row.bank_details_optional_enc || row.bank_details_optional)
-      ? { bankDetailsOptional: readBank(row.bank_details_optional_enc, row.bank_details_optional)! }
-      : {}),
+    bankDetails: bank === "unreadable" || bank === null ? EMPTY_BANK : bank,
+    ...(optional !== null && optional !== "unreadable" ? { bankDetailsOptional: optional } : {}),
+    ...(bank === "unreadable" || optional === "unreadable" ? { bankDetailsUnreadable: true } : {}),
   };
 }
 
@@ -106,12 +129,13 @@ export interface CategoryRow {
   name: string;
   slug: string;
   image_url: string | null;
-  subcategories: { id: string; name: string; slug: string }[];
+  is_protected: boolean;
+  subcategories: { id: string; name: string; slug: string; protected?: boolean }[];
 }
 
 export const CATEGORY_SELECT = `
-  c.id, c.name, c.slug, c.image_url,
-  COALESCE((SELECT json_agg(json_build_object('id', sc.id, 'name', sc.name, 'slug', sc.slug) ORDER BY sc.position, sc.name)
+  c.id, c.name, c.slug, c.image_url, c.is_protected,
+  COALESCE((SELECT json_agg(json_build_object('id', sc.id, 'name', sc.name, 'slug', sc.slug, 'protected', sc.is_protected) ORDER BY sc.position, sc.name)
               FROM subcategories sc WHERE sc.category_id = c.id), '[]'::json) AS subcategories`;
 
 export const toCategory = (row: CategoryRow): Category => ({
@@ -119,7 +143,8 @@ export const toCategory = (row: CategoryRow): Category => ({
   name: row.name,
   slug: row.slug,
   ...(row.image_url ? { imageUrl: row.image_url } : {}),
-  subcategories: row.subcategories,
+  ...(row.is_protected ? { protected: true } : {}),
+  subcategories: row.subcategories.map((s) => (s.protected ? s : { id: s.id, name: s.name, slug: s.slug })),
 });
 
 export interface BannerRow {
@@ -127,13 +152,17 @@ export interface BannerRow {
   title: string;
   subtitle: string;
   image_url: string | null;
+  mobile_image_url: string | null;
 }
+
+export const BANNER_COLUMNS = "id, title, subtitle, image_url, mobile_image_url";
 
 export const toBanner = (row: BannerRow): Banner => ({
   id: row.id,
   title: row.title,
   subtitle: row.subtitle,
   ...(row.image_url ? { imageUrl: row.image_url } : {}),
+  ...(row.mobile_image_url ? { mobileImageUrl: row.mobile_image_url } : {}),
 });
 
 // ───────────────────────── Products ─────────────────────────
@@ -178,6 +207,8 @@ export interface ProductRow {
   rating: number;
   review_count: number;
   last_sold_at: Date | null;
+  /** Full (single-product) selects only. */
+  store_on_vacation?: boolean;
 }
 
 /**
@@ -196,17 +227,11 @@ export function productSelect(full: boolean): string {
   p.payment_methods, p.location, p.icon, p.tags, product_variations_json(p.id) AS variations, p.created_at,
   ${full ? "p.images" : "CASE WHEN jsonb_array_length(p.images) > 0 THEN jsonb_build_array(p.images->0) ELSE '[]'::jsonb END AS images"},
   jsonb_array_length(p.images) AS image_count,
-  p.rating_avg AS rating, p.review_count, p.sold_count AS sold_total, p.last_sold_at`;
+  p.rating_avg AS rating, p.review_count, p.sold_count AS sold_total, p.last_sold_at
+  ${full ? ", (SELECT vs.vacation_mode FROM stores vs WHERE vs.id = p.store_id) AS store_on_vacation" : ""}`;
 }
 
 const NEW_WINDOW_MS = 30 * 24 * 60 * 60 * 1000;
-
-/** 2,3 -> "2-3 days"; 3,3 -> "3 days"; 1,1 -> "1 day"; 0 (unknown) -> "". */
-function formatDays(min: number, max: number): string {
-  if (max <= 0) return "";
-  if (min === max) return `${max} ${max === 1 ? "day" : "days"}`;
-  return `${min}-${max} days`;
-}
 
 /** jsonb does not keep object key order, so put each combination's values back in the seller's attribute order. */
 function orderedVariations(v: ProductVariations): ProductVariations {
@@ -227,7 +252,12 @@ export function toProduct(row: ProductRow): Product {
   if (Date.now() - created.getTime() < NEW_WINDOW_MS) tags.add("new");
   // "Trending" means it sold within the last 30 days, which the stored last_sold_at answers directly.
   if (row.last_sold_at && Date.now() - new Date(row.last_sold_at).getTime() < NEW_WINDOW_MS) tags.add("trending");
-  if (row.on_sale) tags.add("sale"); // priced sales count alongside the curated "sale" tag
+  // Variations are discounted one by one, so a listing can be on sale even when its cheapest variation is not.
+  const discounts = (row.variations?.combinations ?? [])
+    .filter((c) => c.compareAtPrice && c.compareAtPrice > c.price)
+    .map((c) => Math.round((1 - c.price / c.compareAtPrice!) * 100));
+  const maxDiscountPercent = discounts.length > 0 ? Math.max(...discounts) : 0;
+  if (row.on_sale || maxDiscountPercent > 0) tags.add("sale"); // priced sales count alongside the curated "sale" tag
 
   return {
     id: row.id,
@@ -265,7 +295,9 @@ export function toProduct(row: ProductRow): Product {
     ...(row.on_sale
       ? { compareAtPrice: Number(row.compare_at_price), ...(row.sale_ends_at ? { saleEndsAt: iso(row.sale_ends_at) } : {}) }
       : {}),
+    ...(!row.on_sale && maxDiscountPercent > 0 ? { maxDiscountPercent } : {}),
     ...(row.last_sold_at ? { lastSoldAt: iso(row.last_sold_at) } : {}),
+    ...(row.store_on_vacation ? { storeOnVacation: true } : {}),
     variations: row.variations
       ? {
           ...orderedVariations(row.variations),
@@ -310,6 +342,14 @@ export interface OrderItemRow {
   tracking_number: string | null;
   courier_name: string | null;
   ship_by: string | null;
+  estimated_delivery: string | null;
+  cancelled_at: Date | null;
+  received_confirmed_at: Date | null;
+  payment_received: boolean;
+  cases: CaseSummary[];
+  reported: boolean;
+  not_received_at: Date | null;
+  not_received_reply_by: Date | null;
   id: string;
 }
 
@@ -333,6 +373,13 @@ export function toOrder(row: OrderRow, items: OrderItemRow[]): Order {
         ...(i.tracking_number ? { trackingNumber: i.tracking_number } : {}),
         ...(i.courier_name ? { courierName: i.courier_name } : {}),
         ...(i.ship_by ? { shipBy: i.ship_by } : {}),
+        ...(i.estimated_delivery ? { estimatedDelivery: i.estimated_delivery } : {}),
+        ...(i.cancelled_at ? { cancelledAt: iso(i.cancelled_at) } : {}),
+        ...(i.received_confirmed_at ? { receivedConfirmedAt: iso(i.received_confirmed_at) } : {}),
+        paymentReceived: i.payment_received,
+        cases: i.cases.map((c) => ({ id: c.id, kind: c.kind, status: c.status, ...(c.resolution ? { resolution: c.resolution } : {}) })),
+        ...(i.reported ? { reported: true } : {}),
+        ...(i.not_received_at ? { enquiry: i.not_received_reply_by ? { replyBy: iso(i.not_received_reply_by) } : {} } : {}),
       }),
     ),
     subtotal: row.subtotal,
@@ -382,7 +429,45 @@ export interface TransactionRow {
   confirmed: boolean;
   payout_id: string | null;
   created_at: Date;
+  status: SellerTransaction["status"];
+  on_hold: boolean;
+  case_id: string | null;
+  order_id: string;
+  store_name?: string;
+  shipping_cost: number;
+  receipt_sent: boolean;
+  overdue: boolean;
 }
+
+/**
+ * True once the buyer of order `o` has sent won.lk a photo (the payment receipt) since ordering. A photo sent without
+ * choosing an order counts too: an admin looking at one order too many is better than cancelling a paid one.
+ */
+export const RECEIPT_SENT_SQL = `EXISTS (
+  SELECT 1 FROM messages rm JOIN conversations rc ON rc.id = rm.conversation_id
+   WHERE rc.kind = 'support' AND rc.buyer_id = o.buyer_id AND rm.sender = 'buyer' AND jsonb_array_length(rm.images) > 0
+     AND rm.created_at >= o.created_at AND (rm.order_id = o.id OR rm.order_id IS NULL))`;
+
+/** True for a bank-transfer line (`t`, with `oi` and `o`) still unpaid after the 2 days and free to be cancelled. */
+export const PAYMENT_OVERDUE_SQL = `t.payment_method = 'bank_transfer' AND NOT t.confirmed AND t.status = 'active' AND oi.cancelled_at IS NULL
+  AND o.created_at < now() - interval '${BANK_PAYMENT_HOURS} hours'
+  AND NOT EXISTS (SELECT 1 FROM shipments osh WHERE osh.order_item_id = oi.id)
+  AND NOT EXISTS (SELECT 1 FROM order_cases oc WHERE oc.order_item_id = oi.id AND oc.status NOT IN ('completed', 'declined', 'closed', 'cancelled'))`;
+
+/**
+ * Select list for seller_transactions (aliased `t`): the order line's shipping, and whether an open case holds it back.
+ * The latest case on the line is reported (open or not), so a refunded payment links to its case.
+ */
+export const TRANSACTION_SELECT = `
+  t.id, t.store_id, t.product_title, t.payment_method, t.amount, t.fee_rate, t.fee_amount, t.confirmed, t.payout_id, t.created_at,
+  t.status, oi.order_id, oi.shipping_cost, s.store_name,
+  (t.payment_method = 'bank_transfer' AND ${RECEIPT_SENT_SQL}) AS receipt_sent, (${PAYMENT_OVERDUE_SQL}) AS overdue,
+  EXISTS (SELECT 1 FROM order_cases c WHERE c.order_item_id = t.order_item_id AND c.status IN (${"'open', 'awaiting_buyer', 'awaiting_return_shipment', 'awaiting_bank_details', 'awaiting_admin_refund', 'rearranging'"})) AS on_hold,
+  (SELECT c.id FROM order_cases c WHERE c.order_item_id = t.order_item_id ORDER BY c.created_at DESC LIMIT 1) AS case_id
+  FROM seller_transactions t
+  JOIN order_items oi ON oi.id = t.order_item_id
+  JOIN orders o ON o.id = oi.order_id
+  JOIN stores s ON s.id = t.store_id`;
 
 export const toTransaction = (row: TransactionRow): SellerTransaction => ({
   id: row.id,
@@ -395,6 +480,14 @@ export const toTransaction = (row: TransactionRow): SellerTransaction => ({
   confirmed: row.confirmed,
   ...(row.payout_id ? { payoutId: row.payout_id } : {}),
   createdAt: iso(row.created_at),
+  status: row.status,
+  onHold: row.on_hold,
+  ...(row.case_id ? { caseId: row.case_id } : {}),
+  orderId: row.order_id,
+  ...(row.receipt_sent ? { receiptSent: true } : {}),
+  ...(row.overdue ? { overdue: true } : {}),
+  ...(row.store_name ? { storeName: row.store_name } : {}),
+  shippingCost: row.shipping_cost,
 });
 
 export interface FeedbackRow {
@@ -422,22 +515,49 @@ export interface ConversationRow {
   store_id: string;
   store_name: string;
   messages: Message[];
+  store_on_vacation?: boolean;
+  kind?: "store" | "support" | "seller_support";
+  store_slug?: string | null;
 }
 
-export const CONVERSATION_SELECT = `
-  c.id, c.buyer_id, u.username AS buyer_name, c.store_id, s.store_name,
-  COALESCE((SELECT jsonb_agg(
+const MESSAGES_JSON = `COALESCE((SELECT jsonb_agg(
                      jsonb_build_object('id', m.id, 'sender', m.sender, 'text', m.text, 'images', m.images, 'timestamp', m.created_at)
                      || CASE WHEN mp.id IS NULL THEN '{}'::jsonb ELSE jsonb_build_object('product', jsonb_build_object(
                           'id', mp.id, 'slug', mp.slug, 'title', mp.title,
                           'image', CASE WHEN jsonb_array_length(mp.images) > 0 THEN mp.images->>0 END)) END
                      || CASE WHEN m.order_id IS NULL THEN '{}'::jsonb ELSE jsonb_build_object('order', jsonb_build_object('id', m.order_id)) END
+                     || CASE WHEN m.action IS NULL THEN '{}'::jsonb ELSE jsonb_build_object('action', m.action) END
+                     || CASE WHEN m.case_id IS NULL THEN '{}'::jsonb ELSE jsonb_build_object('caseId', m.case_id) END
                    ORDER BY m.created_at)
               FROM messages m LEFT JOIN products mp ON mp.id = m.product_id
-             WHERE m.conversation_id = c.id), '[]'::jsonb) AS messages
+             WHERE m.conversation_id = c.id), '[]'::jsonb) AS messages`;
+
+export const CONVERSATION_SELECT = `
+  c.id, c.buyer_id, u.username AS buyer_name, c.store_id, s.store_name, s.vacation_mode AS store_on_vacation,
+  ${MESSAGES_JSON}
   FROM conversations c
   JOIN users u ON u.id = c.buyer_id
   JOIN stores s ON s.id = c.store_id`;
+
+/**
+ * Threads with the admin team: a buyer's (kind 'support', no store) or a seller's (kind 'seller_support'; buyer_id is the
+ * store's owner). Same shape as a store conversation; `store_id` stays empty so clients never treat it as a store chat.
+ */
+export const SUPPORT_SELECT = `
+  c.id, c.buyer_id, u.username AS buyer_name, '' AS store_id, 'Won.lk Support' AS store_name, c.kind,
+  ss.store_name AS seller_store_name, ss.slug AS store_slug,
+  ${MESSAGES_JSON}
+  FROM conversations c
+  JOIN users u ON u.id = c.buyer_id
+  LEFT JOIN stores ss ON ss.id = c.store_id AND c.kind = 'seller_support'`;
+
+export const toSupportConversation = (row: ConversationRow & { seller_store_name?: string | null }): Conversation => ({
+  ...toConversation(row),
+  storeId: "",
+  support: true,
+  party: row.kind === "seller_support" ? "seller" : "buyer",
+  ...(row.seller_store_name ? { sellerStoreName: row.seller_store_name, sellerStoreSlug: row.store_slug ?? "" } : {}),
+});
 
 export const toConversation = (row: ConversationRow): Conversation => ({
   id: row.id,
@@ -445,5 +565,6 @@ export const toConversation = (row: ConversationRow): Conversation => ({
   buyerName: row.buyer_name,
   storeId: row.store_id,
   storeName: row.store_name,
+  ...(row.store_on_vacation ? { storeOnVacation: true } : {}),
   messages: row.messages as Message[],
 });

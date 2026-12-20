@@ -8,7 +8,17 @@ const ORDER_COLUMNS = `o.id, o.buyer_id, u.username AS buyer_username, o.buyer_n
     'email', o.billing_email)) AS billing,
   order_tracking_steps(o.id) AS tracking_steps`;
 const ITEM_COLUMNS = `oi.id, oi.order_id, oi.product_id, oi.store_id, oi.title, oi.price, oi.quantity, oi.icon, oi.variation,
-  oi.variation_id, oi.shipping_cost, sh.tracking_number, sh.courier_name, to_char(oi.ship_by, 'YYYY-MM-DD') AS ship_by`;
+  oi.variation_id, oi.shipping_cost, sh.tracking_number, sh.courier_name, to_char(oi.ship_by, 'YYYY-MM-DD') AS ship_by,
+  to_char(oi.estimated_delivery, 'YYYY-MM-DD') AS estimated_delivery, oi.cancelled_at, oi.received_confirmed_at,
+  oi.not_received_at, oi.not_received_reply_by,
+  (t.payment_method = 'cod' OR COALESCE(t.confirmed, false)) AS payment_received,
+  COALESCE((SELECT jsonb_agg(jsonb_build_object('id', c.id, 'kind', c.kind, 'status', c.status, 'resolution', c.resolution)
+                             ORDER BY c.created_at DESC)
+              FROM order_cases c WHERE c.order_item_id = oi.id), '[]'::jsonb) AS cases,
+  EXISTS (SELECT 1 FROM purchase_reports r WHERE r.order_item_id = oi.id) AS reported`;
+
+/** What a seller sees instead of the delivery address until won.lk has received a bank-transfer payment. */
+const HIDDEN_ADDRESS = { fullName: "Hidden until payment is received", street: "", city: "", province: "", phone1: "", phone2: "", zipCode: "" };
 
 /** Loads orders matching `where` (aliased `o`) with their items, optionally keeping only one store's items. */
 export async function loadOrders(where: string, params: unknown[], onlyStoreId?: string) {
@@ -20,6 +30,7 @@ export async function loadOrders(where: string, params: unknown[], onlyStoreId?:
 
   const items = await query<OrderItemRow>(
     `SELECT ${ITEM_COLUMNS} FROM order_items oi LEFT JOIN shipments sh ON sh.order_item_id = oi.id
+       LEFT JOIN seller_transactions t ON t.order_item_id = oi.id
       WHERE oi.order_id = ANY($1::text[]) ${onlyStoreId ? "AND oi.store_id = $2" : ""} ORDER BY oi.title, oi.variation_id`,
     onlyStoreId ? [orders.map((o) => o.id), onlyStoreId] : [orders.map((o) => o.id)],
   );
@@ -31,6 +42,16 @@ export async function loadOrders(where: string, params: unknown[], onlyStoreId?:
       order.subtotal = own.reduce((sum, i) => sum + i.price * i.quantity, 0);
       order.deliveryCost = own.reduce((sum, i) => sum + i.shipping_cost, 0);
       order.total = order.subtotal + order.deliveryCost;
+      // Bank transfer: the buyer pays won.lk first. Until that payment is confirmed the seller can't see who or where to ship
+      // to, and never does if the order was cancelled without being paid.
+      const awaiting = own.some((i) => !i.payment_received && !i.cancelled_at);
+      if (awaiting) order.awaitingPayment = true;
+      if (awaiting || !own.some((i) => i.payment_received)) {
+        order.addressHidden = true;
+        order.buyerName = order.buyerUsername;
+        order.billing = HIDDEN_ADDRESS;
+        order.orderNote = undefined;
+      }
     }
     return order;
   });

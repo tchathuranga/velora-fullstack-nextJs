@@ -2,7 +2,7 @@ import { audit } from "@/server/audit";
 import { requireAdmin } from "@/server/auth";
 import { queryOne } from "@/server/db";
 import { isUuid, notFound, ok, parseBody, route } from "@/server/http";
-import { BannerRow, toBanner } from "@/server/serializers";
+import { BANNER_COLUMNS, BannerRow, toBanner } from "@/server/serializers";
 import { bannerUpdateSchema } from "@/server/validation";
 
 export const PATCH = route(async (req, ctx: RouteContext<"/api/admin/banners/[id]">) => {
@@ -16,9 +16,18 @@ export const PATCH = route(async (req, ctx: RouteContext<"/api/admin/banners/[id
     `UPDATE banners SET
        title     = COALESCE($2, title),
        subtitle  = COALESCE($3, subtitle),
-       image_url = CASE WHEN $4::boolean THEN $5 ELSE image_url END
-     WHERE id = $1 RETURNING id, title, subtitle, image_url`,
-    [id, input.title ?? null, input.subtitle ?? null, input.imageUrl !== undefined, input.imageUrl ?? null],
+       image_url = CASE WHEN $4::boolean THEN $5 ELSE image_url END,
+       mobile_image_url = CASE WHEN $6::boolean THEN $7 ELSE mobile_image_url END
+     WHERE id = $1 RETURNING ${BANNER_COLUMNS}`,
+    [
+      id,
+      input.title ?? null,
+      input.subtitle ?? null,
+      input.imageUrl !== undefined,
+      input.imageUrl ?? null,
+      input.mobileImageUrl !== undefined,
+      input.mobileImageUrl ?? null,
+    ],
   );
   if (!row) throw notFound("Banner not found.");
   return ok(toBanner(row));

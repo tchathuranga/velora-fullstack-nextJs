@@ -53,8 +53,8 @@ const bank = { name: "A", accountNumber: "1", bankName: "B", branch: "C", contac
 export async function createStore(ownerId: string, status: "active" | "under_review" = "active") {
   const n = uniq();
   const store = await queryOne<{ id: string; slug: string }>(
-    `INSERT INTO stores (slug, owner_id, store_name, business_name, full_name, address, telephone, email, status, bank_details)
-     VALUES ($1, $2, 'Shop', 'Shop Ltd', 'Owner', 'Addr', '0112223334', 'shop@example.com', $3, $4) RETURNING id, slug`,
+    `INSERT INTO stores (slug, owner_id, store_name, business_name, full_name, address, city, telephone, email, status, bank_details)
+     VALUES ($1, $2, 'Shop', 'Shop Ltd', 'Owner', 'Addr', 'Kandy', '0112223334', 'shop@example.com', $3, $4) RETURNING id, slug`,
     [`shop-${n}`, ownerId, status, JSON.stringify(bank)],
   );
   return store!;

@@ -125,12 +125,17 @@ describe("ship-by deadline and new-order notification", () => {
     expect(res.json.items[0].shipBy).toBe(addDays(todayInColombo(), 3));
   });
 
-  it("notifies the seller with the order id", async () => {
+  it("notifies the seller with a short \"New order\" that opens the order", async () => {
     const p = await createProduct(store.id);
     const placed = await order({ items: [{ productId: p.id, quantity: 1 }], paymentMethod: "cod", billing });
     const bell = await call(listNotifications, "/api/notifications", { cookie: seller.cookie });
     expect(bell.status).toBe(200);
-    expect(bell.json.notifications.some((n: { title: string; type: string }) => n.type === "order" && n.title.includes(placed.json.id))).toBe(true);
+    expect(
+      bell.json.notifications.some(
+        (n: { title: string; type: string; body: string; link: string }) =>
+          n.type === "order" && n.title === "New order" && n.body === "" && n.link === `/seller/orders/${placed.json.id}`,
+      ),
+    ).toBe(true);
     expect(bell.json.unreadCount).toBeGreaterThan(0);
   });
 });
@@ -243,11 +248,30 @@ describe("listing lifecycle", () => {
     expect((await post({ compareAtPrice: 800 })).status).toBe(400); // not higher than the price
     expect((await post({ compareAtPrice: 700 })).status).toBe(400);
     expect((await post({ compareAtPrice: 1000, saleEndsAt: new Date(Date.now() - 86_400_000).toISOString() })).status).toBe(400); // already over
-    const withVariations = await post({
-      compareAtPrice: 1000,
-      variations: { attributes: [{ name: "Size", options: ["S"] }], images: {}, combinations: [{ id: "v", values: { Size: "S" }, quantity: 1, price: 500 }] },
-    });
-    expect(withVariations.status).toBe(400);
+    // Listings with variations run their sale per variation: the original price must be above that variation's price.
+    const variationListing = (compareAtPrice: number | undefined, extra: object = {}) =>
+      post({
+        ...extra,
+        variations: {
+          attributes: [{ name: "Size", options: ["S", "M"] }],
+          images: {},
+          combinations: [
+            { id: "v1", values: { Size: "S" }, quantity: 1, price: 500, ...(compareAtPrice ? { compareAtPrice } : {}) },
+            { id: "v2", values: { Size: "M" }, quantity: 1, price: 600 },
+          ],
+        },
+      });
+    expect((await variationListing(500)).status).toBe(400);
+    const variationSale = await variationListing(700, { saleEndsAt: future });
+    expect(variationSale.status).toBe(201);
+    expect(variationSale.json).toMatchObject({ price: 500, compareAtPrice: 700 });
+    expect(variationSale.json.tags).toContain("sale");
+    const [small, medium] = variationSale.json.variations.combinations;
+    expect(small).toMatchObject({ price: 500, compareAtPrice: 700 });
+    expect(medium.compareAtPrice).toBeUndefined();
+    await queryOne("UPDATE products SET sale_ends_at = now() - interval '1 minute' WHERE id = $1", [variationSale.json.id]);
+    const ended = (await call(listProducts, "/api/products")).json.find((p: { id: string }) => p.id === variationSale.json.id);
+    expect(ended.compareAtPrice).toBeUndefined();
 
     const plain = await post({});
     expect(plain.json.compareAtPrice).toBeUndefined();
@@ -258,6 +282,17 @@ describe("listing lifecycle", () => {
     const after = (await call(listProducts, "/api/products")).json.find((p: { id: string }) => p.id === sale.json.id);
     expect(after.compareAtPrice).toBeUndefined();
     expect(after.tags).not.toContain("sale");
+  });
+
+  it("keeps a listing's existing off-site photos on edit but rejects new ones that weren't uploaded through the site", async () => {
+    const legacy = "https://images.unsplash.com/photo-1.jpg";
+    const p = await createProduct(store.id);
+    await queryOne("UPDATE products SET images = $2::jsonb WHERE id = $1", [p.id, JSON.stringify([legacy])]);
+    const patch = (images: string[]) =>
+      call(editProduct, `/api/products/${p.slug}`, { method: "PATCH", cookie: seller.cookie, body: { ...listing, images } }, params({ slug: p.slug }));
+    expect((await patch([legacy])).status).toBe(200);
+    expect((await patch(["https://evil.example/x.png"])).status).toBe(400);
+    expect((await patch([legacy, "https://evil.example/x.png"])).status).toBe(400);
   });
 
   it("stores handling and delivery time as days and serves them back as text", async () => {
@@ -329,7 +364,7 @@ describe("messages and notifications", () => {
     expect(sent.json.images).toEqual([photo]);
 
     const sellerBell = await call(listNotifications, "/api/notifications", { cookie: seller.cookie });
-    expect(sellerBell.json.notifications.some((n: { type: string; title: string }) => n.type === "message" && n.title.includes(buyer.username))).toBe(true);
+    expect(sellerBell.json.notifications.some((n: { type: string; title: string }) => n.type === "message" && n.title === "New message")).toBe(true);
 
     expect((await post(seller.cookie, { text: "Yes, in stock" })).status).toBe(201);
     const buyerBell = await call(listNotifications, "/api/notifications", { cookie: buyer.cookie });

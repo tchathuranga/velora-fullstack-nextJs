@@ -32,6 +32,11 @@ export function formatTime(iso: string): string {
   });
 }
 
+/** Date and time in Sri Lanka, whatever the viewer's own time zone ("Dec 20, 2026, 3:05 PM"). */
+export function formatDateTime(iso: string): string {
+  return new Date(iso).toLocaleString("en-US", { dateStyle: "medium", timeStyle: "short", timeZone: "Asia/Colombo" });
+}
+
 export function slugify(text: string): string {
   return text
     .toLowerCase()
@@ -44,17 +49,6 @@ let idCounter = 0;
 export function generateId(prefix = "id"): string {
   idCounter += 1;
   return `${prefix}-${Date.now().toString(36)}-${idCounter}`;
-}
-
-export function nextBiweeklyMonday(from: Date = new Date()): Date {
-  const date = new Date(from);
-  const day = date.getDay();
-  const daysUntilMonday = (8 - day) % 7 || 7;
-  date.setDate(date.getDate() + daysUntilMonday);
-  // Push out one more week so payouts land on alternating Mondays.
-  const weekNumber = Math.floor(date.getTime() / (7 * 24 * 60 * 60 * 1000));
-  if (weekNumber % 2 !== 0) date.setDate(date.getDate() + 7);
-  return date;
 }
 
 export function statusLabel(status: string): string {

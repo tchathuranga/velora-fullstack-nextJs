@@ -2,10 +2,11 @@ import { randomBytes } from "node:crypto";
 import { NextResponse } from "next/server";
 import { requireSeller } from "@/server/auth";
 import { query, queryOne, withTransaction } from "@/server/db";
-import { badRequest, isUuid, ok, parseBody, route } from "@/server/http";
-import { PRODUCT_COLUMNS, assertSubcategoryMatches, productValues, saveVariations } from "@/server/products";
+import { badRequest, forbidden, isUuid, ok, parseBody, route } from "@/server/http";
+import { PRODUCT_COLUMNS, assertListingImages, assertCategoryMatches, productValues, saveVariations } from "@/server/products";
 import { ON_SALE_SQL, ProductRow, productSelect, toProduct } from "@/server/serializers";
 import { createProductSchema, slugify } from "@/server/validation";
+import { notifyNewListings } from "@/server/notifications";
 
 /** The home-page sections, each with the filter and ordering that define it. */
 const SECTIONS = {
@@ -15,7 +16,7 @@ const SECTIONS = {
 } as const;
 
 /**
- * Public catalog (approved stores, active listings only). Photos are trimmed to the cover image.
+ * Public catalog (approved stores that are not on vacation or limited, active listings only). Photos are trimmed to the cover image.
  *
  * Without parameters it returns every product as a plain array, newest first (what older clients expect). With `limit`,
  * `ids` or `section` it returns one page as `{ items, total }`:
@@ -29,7 +30,7 @@ export const GET = route(async (req) => {
   if (!sp.has("limit") && !sp.has("ids") && !sp.has("section")) {
     const all = await query<ProductRow>(
       `SELECT ${productSelect(false)}
-         FROM products p JOIN stores s ON s.id = p.store_id AND s.status = 'active'
+         FROM products p JOIN stores s ON s.id = p.store_id AND s.status = 'active' AND NOT s.vacation_mode AND s.selling_limited_at IS NULL
         WHERE p.status = 'active'
         ORDER BY p.created_at DESC`,
     );
@@ -65,7 +66,7 @@ export const GET = route(async (req) => {
 
   const rows = await query<ProductRow & { total_count: number }>(
     `SELECT ${productSelect(false)}, count(*) OVER() AS total_count
-       FROM products p JOIN stores s ON s.id = p.store_id AND s.status = 'active'
+       FROM products p JOIN stores s ON s.id = p.store_id AND s.status = 'active' AND NOT s.vacation_mode AND s.selling_limited_at IS NULL
       WHERE ${where.join(" AND ")}
       ORDER BY ${section?.order ?? "p.created_at DESC, p.id"}
       LIMIT $${params.length - 1} OFFSET $${params.length}`,
@@ -78,7 +79,13 @@ export const GET = route(async (req) => {
 export const POST = route(async (req) => {
   const session = await requireSeller(req);
   const input = await parseBody(req, createProductSchema);
-  await assertSubcategoryMatches(input);
+  const store = await queryOne<{ selling_limited_at: Date | null }>(
+    "SELECT selling_limited_at FROM stores WHERE id = $1",
+    [session.storeId],
+  );
+  if (store?.selling_limited_at) throw forbidden("Your selling is limited until your negative balance is settled.");
+  await assertCategoryMatches(input);
+  assertListingImages(input);
 
   const slug = `${slugify(input.title, "product")}-${randomBytes(3).toString("hex")}`;
   const columns = ["slug", "store_id", ...PRODUCT_COLUMNS];
@@ -90,6 +97,14 @@ export const POST = route(async (req) => {
       [slug, session.storeId, ...productValues(input)],
     );
     await saveVariations(client, rows[0].id, input.variations);
+    // Followers who keep the store's notifications on hear about every new listing. While the store is on vacation the
+    // listing is hidden, so they hear when the vacation ends. The lock stops Vacation Mode from changing in between.
+    const { rows: stores } = await client.query<{ vacation_mode: boolean }>("SELECT vacation_mode FROM stores WHERE id = $1 FOR SHARE", [session.storeId]);
+    if (stores[0].vacation_mode) {
+      await client.query("UPDATE products SET announce_after_vacation = true WHERE id = $1", [rows[0].id]);
+    } else {
+      await notifyNewListings(session.storeId, [rows[0].id], client);
+    }
     return rows[0].id;
   });
 

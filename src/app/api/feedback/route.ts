@@ -15,17 +15,24 @@ export const GET = route(async (req: NextRequest) => {
   return ok(rows.map(toFeedback));
 });
 
-/** Only a buyer who ordered the product can review it (one review per product; resubmitting updates it). */
+/**
+ * Only a buyer who ordered the product, and whose order wasn't cancelled, can review it - never its own seller
+ * (one review per product; resubmitting updates it).
+ */
 export const POST = route(async (req) => {
   const session = await requireBuyer(req);
   const { productId, rating, comment } = await parseBody(req, feedbackSchema);
 
-  const purchased = await queryOne(
-    `SELECT 1 FROM order_items oi JOIN orders o ON o.id = oi.order_id
-      WHERE oi.product_id = $1 AND o.buyer_id = $2 LIMIT 1`,
+  const purchase = await queryOne<{ own: boolean; kept: boolean }>(
+    `SELECT bool_or(s.owner_id = $2) AS own, bool_or(oi.cancelled_at IS NULL) AS kept
+       FROM order_items oi JOIN orders o ON o.id = oi.order_id JOIN stores s ON s.id = oi.store_id
+      WHERE oi.product_id = $1 AND o.buyer_id = $2
+      GROUP BY oi.product_id`,
     [productId, session.userId],
   );
-  if (!purchased) throw forbidden("You can only review products you've purchased.");
+  if (!purchase) throw forbidden("You can only review products you've purchased.");
+  if (purchase.own) throw forbidden("You can't review your own listing.");
+  if (!purchase.kept) throw forbidden("This order was cancelled, so it can't be reviewed.");
 
   const row = await queryOne<FeedbackRow>(
     `INSERT INTO feedback (product_id, buyer_id, buyer_name, rating, comment)

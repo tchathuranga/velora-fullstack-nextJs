@@ -31,19 +31,30 @@ export function ChatWindow({
   emptyHint,
   context,
   onContextSent,
+  initialDraft = "",
+  inputPlaceholder,
+  notice,
+  panel,
 }: {
   title: string;
   subtitle?: string;
   messages: Message[];
-  viewerRole: "buyer" | "seller";
+  viewerRole: "buyer" | "seller" | "admin";
   /** May reject (the draft is kept and the error shown). */
   onSend: (message: OutgoingMessage) => void | Promise<void>;
   emptyHint?: string;
   /** A listing or order this message is about; shown above the input and attached to the next message. */
   context?: { label: string };
   onContextSent?: () => void;
+  /** Text the message box starts with (e.g. the buyer's username and order id for a payment message). */
+  initialDraft?: string;
+  inputPlaceholder?: string;
+  /** A note shown above the messages, e.g. "This seller is currently on vacation." */
+  notice?: string;
+  /** Options shown above the messages, e.g. for an open refund request. */
+  panel?: React.ReactNode;
 }) {
-  const [draft, setDraft] = useState("");
+  const [draft, setDraft] = useState(initialDraft);
   const [attachments, setAttachments] = useState<Attachment[]>([]);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState("");
@@ -54,6 +65,17 @@ export function ChatWindow({
   useEffect(() => {
     bottom.current?.scrollIntoView({ block: "end" });
   }, [messages.length]);
+
+  // The options panel can appear after the messages and shrink their area, which would hide the newest one again.
+  useEffect(() => {
+    const area = bottom.current?.parentElement;
+    if (!area) return;
+    const observer = new ResizeObserver(() => {
+      area.scrollTop = area.scrollHeight;
+    });
+    observer.observe(area);
+    return () => observer.disconnect();
+  }, []);
 
   // Release the preview URLs when the chat goes away.
   const previews = useRef<string[]>([]);
@@ -106,6 +128,8 @@ export function ChatWindow({
         <p className="font-semibold text-slate-900">{title}</p>
         {subtitle && <p className="text-xs text-[var(--color-muted)]">{subtitle}</p>}
       </div>
+      {notice && <p className="border-b border-amber-200 bg-amber-50 px-5 py-2 text-xs font-medium text-amber-800">{notice}</p>}
+      {panel}
 
       <div className="flex-1 space-y-3 overflow-y-auto px-5 py-4">
         {messages.length === 0 ? (
@@ -160,13 +184,21 @@ export function ChatWindow({
             e.target.value = "";
           }}
         />
-        <Button type="button" variant="outline" size="md" aria-label="Attach photos" onClick={() => fileInput.current?.click()} disabled={sending}>
-          <ImagePlus size={16} />
-        </Button>
+        <button
+          type="button"
+          aria-label="Add photos"
+          title="Add photos"
+          onClick={() => fileInput.current?.click()}
+          disabled={sending}
+          className="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-lg border border-[var(--color-primary)] bg-[var(--color-primary-light)] px-3 py-2 text-sm font-semibold text-[var(--color-primary)] transition hover:bg-[var(--color-primary)] hover:text-white focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-primary)] disabled:cursor-not-allowed disabled:opacity-50"
+        >
+          <ImagePlus size={22} aria-hidden />
+          <span className="hidden sm:inline">Photo</span>
+        </button>
         <input
           value={draft}
           onChange={(e) => setDraft(e.target.value)}
-          placeholder={viewerRole === "buyer" ? "Message seller (Write a message)" : "Reply to buyer (Write a message)"}
+          placeholder={inputPlaceholder ?? (viewerRole === "buyer" ? "Message seller (Write a message)" : "Reply to buyer (Write a message)")}
           className="input-base"
         />
         <Button type="submit" size="md" aria-label="Send" disabled={sending}>

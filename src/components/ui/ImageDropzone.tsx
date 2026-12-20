@@ -22,6 +22,8 @@ interface ImageDropzoneProps {
   index?: number;
   /** Called when an image from another slot (identified by index) is dragged onto this one. */
   onReorder?: (fromIndex: number, toIndex: number) => void;
+  /** Tailwind aspect-ratio class for the frame, e.g. `aspect-[19/5]`, so the preview shows how the image will be cropped. */
+  aspectClassName?: string;
 }
 
 export function ImageDropzone({
@@ -34,6 +36,7 @@ export function ImageDropzone({
   busy,
   index,
   onReorder,
+  aspectClassName = "aspect-square",
 }: ImageDropzoneProps) {
   const [internalPreview, setInternalPreview] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -82,7 +85,8 @@ export function ImageDropzone({
         handleFiles(Array.from(e.dataTransfer.files).filter((f) => f.type.startsWith("image/")));
       }}
       className={clsx(
-        "relative flex aspect-square w-full flex-col items-center justify-center gap-1.5 overflow-hidden rounded-lg border-2 border-dashed border-[var(--color-border)] bg-slate-50 text-[var(--color-muted)] transition hover:border-[var(--color-primary)] hover:text-[var(--color-primary)]",
+        "relative flex w-full flex-col items-center justify-center gap-1.5 overflow-hidden rounded-lg border-2 border-dashed border-[var(--color-border)] bg-slate-50 text-[var(--color-muted)] transition hover:border-[var(--color-primary)] hover:text-[var(--color-primary)]",
+        aspectClassName,
         canReorder && preview && "cursor-grab active:cursor-grabbing",
         className,
       )}

@@ -63,8 +63,10 @@ interface SessionRow {
 }
 
 /** Resolves the request's session cookie to a live account (role is derived from current DB state, not the token). */
-export async function getSession(req: NextRequest): Promise<Session | null> {
-  const token = req.cookies.get(SESSION_COOKIE)?.value;
+export const getSession = (req: NextRequest): Promise<Session | null> => sessionFromToken(req.cookies.get(SESSION_COOKIE)?.value);
+
+/** The same, for server components, which read the cookie themselves. */
+export async function sessionFromToken(token: string | undefined): Promise<Session | null> {
   if (!token) return null;
 
   let userId: string | undefined;

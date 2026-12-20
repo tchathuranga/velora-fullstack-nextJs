@@ -87,8 +87,8 @@ try {
   // Stores
   const mkStore = (owner, slug, name, status, color) =>
     one(
-      `INSERT INTO stores (slug, owner_id, store_name, business_name, full_name, address, telephone, email, about_store, status, bank_details, cover_color, profile_color)
-       VALUES ($1, $2, $3, $3, 'Demo Owner', '12 Galle Road, Colombo', '0112345678', $4, $5, $6, $7, $8, $9) RETURNING id`,
+      `INSERT INTO stores (slug, owner_id, store_name, business_name, full_name, address, city, telephone, email, about_store, status, bank_details, cover_color, profile_color)
+       VALUES ($1, $2, $3, $3, 'Demo Owner', '12 Galle Road', 'Colombo', '0112345678', $4, $5, $6, $7, $8, $9) RETURNING id`,
       [slug, owner.id, name, `${slug}@demo.won.lk`, `${name}: demo store with sample products.`, status, JSON.stringify(bank), color[0], color[1]],
     );
   const tech = await mkStore(sellerUsers[0], "demo-tech-hub", "Tech Hub", "active", ["from-sky-500 to-indigo-600", "bg-sky-600"]);

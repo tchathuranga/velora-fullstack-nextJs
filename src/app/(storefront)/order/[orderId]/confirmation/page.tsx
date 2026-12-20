@@ -57,40 +57,47 @@ export default function OrderConfirmationPage({
             </p>
           </div>
         ) : (
-          <div className="mt-6 space-y-4 text-left">
+          <div className="mt-6 space-y-4 text-left text-sm text-slate-700">
             <h2 className="text-base font-semibold text-slate-900">Bank Transfer Instructions</h2>
-            <p className="text-sm text-slate-600">
-              Please transfer the total order amount to one of the bank accounts below.
-            </p>
-            <p className="rounded-lg bg-[var(--color-warning-light)] p-3 text-sm text-[var(--color-warning)]">
-              <strong>Important:</strong> Please use your Order ID (<strong>{order.id}</strong>) as the payment
-              reference when making the bank transfer.
-            </p>
+            <p className="font-semibold text-slate-900">Dear Buyer,</p>
+            <p>Thank you for placing your order with Won.lk!</p>
+            <p>Please find our bank account details below:</p>
             {adminBankAccounts.length === 0 && (
-              <p className="rounded-lg bg-slate-50 p-3 text-sm text-slate-600">
+              <p className="rounded-lg bg-slate-50 p-3 text-slate-600">
                 Our bank details will be shared with you by our support team shortly.
               </p>
             )}
             <div className="grid gap-4 sm:grid-cols-2">
               {adminBankAccounts.map((bank) => (
-                <div key={bank.label} className="rounded-lg border border-[var(--color-border)] p-4 text-sm">
-                  <p className="mb-2 font-semibold text-slate-900">{bank.label}</p>
-                  <p className="text-slate-600">Bank Name: {bank.bankName}</p>
-                  <p className="text-slate-600">Account Name: {bank.accountName}</p>
-                  <p className="text-slate-600">Account Number: {bank.accountNumber}</p>
-                  <p className="text-slate-600">Branch: {bank.branch}</p>
+                <div key={bank.label} className="rounded-lg border border-[var(--color-border)] p-4">
+                  <p>
+                    <strong>Account Name:</strong> {bank.accountName}
+                  </p>
+                  <p>
+                    <strong>Account Number:</strong> {bank.accountNumber}
+                  </p>
+                  <p>
+                    <strong>Bank Name:</strong> {bank.bankName}
+                  </p>
+                  <p>
+                    <strong>Branch Name:</strong> {bank.branch}
+                  </p>
                 </div>
               ))}
             </div>
-            {siteContact.whatsapp && (
-              <div className="rounded-lg bg-slate-50 p-4 text-sm text-slate-700">
-                <p className="mb-2 font-semibold text-slate-900">After Payment</p>
-                <p>
-                  After completing the bank transfer, please send your payment receipt to our WhatsApp number:{" "}
-                  <span className="font-medium">{siteContact.whatsapp}</span>
-                </p>
-              </div>
-            )}
+            <p>
+              Please transfer the payment to the above bank account and use your <strong>Order ID ({order.id}) as the payment reference</strong>.
+            </p>
+            <p>
+              After completing the payment, please click the <strong>&quot;Send Payment Details&quot;</strong> option and submit your payment receipt through
+              our Admin Message Center.
+            </p>
+            <Link href={`/account/messages?support=1&order=${encodeURIComponent(order.id)}`} className="block">
+              <Button fullWidth>Send Payment Details</Button>
+            </Link>
+            <p>Please note that if you do not complete the payment within 2 days, your order will be automatically cancelled.</p>
+            <p>Thank you for shopping with Won.lk!</p>
+            <p className="font-semibold text-slate-900">Won.lk Customer Support Team</p>
           </div>
         )}
 

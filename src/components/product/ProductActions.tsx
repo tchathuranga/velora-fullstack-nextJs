@@ -19,23 +19,37 @@ export function ProductActions({
   product,
   combination,
   onSelectCombination,
+  ownListing = false,
 }: {
   product: Product;
   /** The variation currently selected on the page (null for listings without variations). */
   combination: VariationCombination | null;
   onSelectCombination: (id: string) => void;
+  /** The signed-in seller's own listing: shown as buyers see it, but it can't be bought. */
+  ownListing?: boolean;
 }) {
   const { addToCart } = useCart();
   const { isWishlisted, toggleWishlist } = useWishlist();
   const router = useRouter();
   const [wantedQuantity, setQuantity] = useState(1);
   const [justAdded, setJustAdded] = useState(false);
+  // The option picked in each dropdown so far; nothing is pre-selected. Once every dropdown has a choice, that variation is selected.
+  const [choices, setChoices] = useState<Record<string, string>>({});
 
   const combinations = product.variations?.combinations ?? [];
   const attributes = (product.variations?.attributes ?? []).filter((a) => a.options.length > 0);
+  const hasVariations = (product.variations?.combinations.length ?? 0) > 0;
+  /** A listing with variations can't be bought until the buyer has chosen an option in every dropdown. */
+  const needsSelection = hasVariations && !combination;
   const price = combination?.price ?? product.price;
+  // A listing with variations is on sale per variation; otherwise the listing carries the original price itself.
+  const originalPrice = combination ? combination.compareAtPrice : product.compareAtPrice;
+  const onSale = Boolean(originalPrice && originalPrice > price);
   const availableQty = combination?.quantity ?? product.quantity;
-  const outOfStock = availableQty === 0;
+  // A store on vacation keeps its listings reachable by link, but nothing can be bought until it is back.
+  const onVacation = Boolean(product.storeOnVacation);
+  const outOfStock = availableQty === 0 || onVacation;
+  const selected: Record<string, string> = { ...(combination?.values ?? {}), ...choices };
   const wishlisted = isWishlisted(product.id);
 
   // The quantity always stays within what the chosen variation has in stock.
@@ -46,6 +60,7 @@ export function ProductActions({
   const estimateText = estimate ? formatEstimate(estimate) : null;
 
   const handleAddToCart = () => {
+    if (needsSelection) return;
     addToCart(product, quantity, combination ?? undefined);
     setJustAdded(true);
     setTimeout(() => setJustAdded(false), 1500);
@@ -53,6 +68,7 @@ export function ProductActions({
 
   // "Buy it now" goes straight to checkout for this product only — nothing is added to the cart.
   const handleBuyNow = () => {
+    if (needsSelection) return;
     const params = new URLSearchParams({ buy: product.slug, qty: String(quantity) });
     if (combination) params.set("variation", combination.id);
     router.push(`/checkout?${params.toString()}`);
@@ -62,21 +78,26 @@ export function ProductActions({
     <div className="space-y-5">
       <div>
         <p className="flex flex-wrap items-baseline gap-x-3 text-2xl font-bold text-slate-900">
+          {needsSelection && <span className="text-base font-medium text-[var(--color-muted)]">From</span>}
           {formatCurrency(price)}
-          {!combination && product.compareAtPrice && (
+          {onSale && originalPrice && (
             <>
-              <span className="text-base font-normal text-[var(--color-muted)] line-through">{formatCurrency(product.compareAtPrice)}</span>
+              <span className="text-base font-normal text-[var(--color-muted)] line-through">{formatCurrency(originalPrice)}</span>
               <span className="rounded bg-[var(--color-danger-light)] px-2 py-0.5 text-xs font-semibold text-[var(--color-danger)]">
-                {Math.round((1 - product.price / product.compareAtPrice) * 100)}% off
+                {Math.round((1 - price / originalPrice) * 100)}% off
               </span>
             </>
           )}
         </p>
-        {!combination && product.saleEndsAt && (
+        {onSale && product.saleEndsAt && (
           <p className="text-xs text-[var(--color-muted)]">Sale ends {new Date(product.saleEndsAt).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" })}</p>
         )}
         <p className="mt-1 flex flex-wrap items-center gap-x-3 text-sm">
-          {outOfStock ? (
+          {onVacation ? (
+            <span className="rounded-full bg-amber-100 px-2.5 py-0.5 text-xs font-semibold text-amber-800">This seller is currently on vacation.</span>
+          ) : needsSelection ? (
+            <span className="text-[var(--color-muted)]">Select an option below</span>
+          ) : outOfStock ? (
             <span className="rounded-full bg-[var(--color-danger-light)] px-2.5 py-0.5 text-xs font-semibold text-[var(--color-danger)]">
               Out of Stock
             </span>
@@ -88,30 +109,33 @@ export function ProductActions({
       </div>
 
       {/* One dropdown per attribute (e.g. Color, Model); together they pick a single combination. */}
-      {combinations.length > 0 && combination && (
+      {combinations.length > 0 && (
         <div className="space-y-3">
           {attributes.map((attr) => {
             // Combinations that match the other dropdowns' current choices.
             const others = combinations.filter((c) =>
-              attributes.every((a) => a.name === attr.name || c.values[a.name] === combination.values[a.name]),
+              attributes.every((a) => a.name === attr.name || !selected[a.name] || c.values[a.name] === selected[a.name]),
             );
             return (
               <Select
                 key={attr.name}
                 label={attr.name}
-                value={combination.values[attr.name] ?? ""}
+                value={selected[attr.name] ?? ""}
                 onChange={(e) => {
-                  const target = { ...combination.values, [attr.name]: e.target.value };
+                  const target = { ...selected, [attr.name]: e.target.value };
+                  setChoices(target);
+                  // Every dropdown answered: that is the selected variation.
                   const exact = combinations.find((c) => attributes.every((a) => c.values[a.name] === target[a.name]));
-                  const fallback = combinations.find((c) => c.values[attr.name] === e.target.value && c.quantity > 0);
-                  const next = exact ?? fallback;
-                  if (next) onSelectCombination(next.id);
+                  if (exact) onSelectCombination(exact.id);
                 }}
               >
+                <option value="" disabled>
+                  Select {attr.name}
+                </option>
                 {attr.options.map((option) => {
                   const inStock = others.some((c) => c.values[attr.name] === option && c.quantity > 0);
                   return (
-                    <option key={option} value={option} disabled={!inStock && option !== combination.values[attr.name]}>
+                    <option key={option} value={option} disabled={!inStock && option !== selected[attr.name]}>
                       {option}
                       {inStock ? "" : " (Out of stock)"}
                     </option>
@@ -120,10 +144,12 @@ export function ProductActions({
               </Select>
             );
           })}
-          <p className="text-xs text-[var(--color-muted)]">
-            Selected: {combinationLabel(combination)}
-            {combination.quantity === 0 ? " — out of stock" : ` — ${combination.quantity} available`}
-          </p>
+          {combination && (
+            <p className="text-xs text-[var(--color-muted)]">
+              Selected: {combinationLabel(combination)}
+              {combination.quantity === 0 ? " — out of stock" : ` — ${combination.quantity} available`}
+            </p>
+          )}
         </div>
       )}
 
@@ -133,7 +159,7 @@ export function ProductActions({
           <button
             type="button"
             onClick={() => setQuantity(Math.max(1, quantity - 1))}
-            disabled={outOfStock}
+            disabled={outOfStock || needsSelection}
             className="flex h-9 w-9 items-center justify-center text-slate-600 hover:bg-slate-50 disabled:opacity-40"
             aria-label="Decrease quantity"
           >
@@ -143,7 +169,7 @@ export function ProductActions({
           <button
             type="button"
             onClick={() => setQuantity(Math.min(availableQty || 1, quantity + 1))}
-            disabled={outOfStock || quantity >= availableQty}
+            disabled={outOfStock || needsSelection || quantity >= availableQty}
             className="flex h-9 w-9 items-center justify-center text-slate-600 hover:bg-slate-50 disabled:opacity-40"
             aria-label="Increase quantity"
           >
@@ -194,17 +220,17 @@ export function ProductActions({
             <RotateCcw size={16} className="mt-0.5 shrink-0 text-[var(--color-muted)]" />
             <div>
               <p className="font-medium text-slate-800">Return policy</p>
-              <p className="text-[var(--color-muted)]">Seller accepts returns within 30 days.</p>
+              <p className="text-[var(--color-muted)]">Returns are accepted within 14 days after the estimated delivery date.</p>
             </div>
           </li>
         )}
       </ul>
 
       <div className="flex flex-col gap-2 sm:flex-row">
-        <Button variant="accent" size="lg" className="flex-1" onClick={handleBuyNow} disabled={outOfStock}>
+        <Button variant="accent" size="lg" className="flex-1" onClick={handleBuyNow} disabled={ownListing || outOfStock || needsSelection}>
           Buy It Now
         </Button>
-        <Button variant="outline" size="lg" className="flex-1" onClick={handleAddToCart} disabled={outOfStock}>
+        <Button variant="outline" size="lg" className="flex-1" onClick={handleAddToCart} disabled={ownListing || outOfStock || needsSelection}>
           {justAdded ? (
             <>
               <Check size={16} /> Added
@@ -214,6 +240,7 @@ export function ProductActions({
           )}
         </Button>
       </div>
+      {ownListing && <p className="text-center text-sm text-[var(--color-muted)]">This is your own listing, so you can&apos;t buy it.</p>}
       <Button variant="ghost" fullWidth onClick={() => toggleWishlist(product.id)}>
         <Heart size={16} className={clsx(wishlisted && "fill-[var(--color-danger)] text-[var(--color-danger)]")} />
         {wishlisted ? "Added to Wishlist" : "Add to Wishlist"}

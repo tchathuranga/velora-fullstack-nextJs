@@ -9,9 +9,10 @@ import { DELETE as deleteUser } from "@/app/api/admin/users/[id]/route";
 import { POST as postFeedback } from "@/app/api/feedback/route";
 import { POST as placeOrder } from "@/app/api/orders/route";
 import { GET as listProducts } from "@/app/api/products/route";
-import { GET as myStore } from "@/app/api/stores/mine/route";
+import { GET as myStore, PATCH as updateMyStore } from "@/app/api/stores/mine/route";
 import { GET as publicStores, POST as createStore } from "@/app/api/stores/route";
 import { bankKey, decryptJson, encryptJson, isEncrypted } from "../scripts/lib/bank-crypto.mjs";
+import { encryptBankDetails } from "@/server/crypto";
 import { sslFor } from "../scripts/lib/pg-ssl.mjs";
 import { sslFor as appSslFor } from "@/server/db-ssl";
 import { billing, call, createProduct, createStore as insertStore, createUser, params, query, queryOne } from "./helpers/api";
@@ -107,7 +108,12 @@ describe("audit log", () => {
     expect(await latest("buyer.status_changed")).toMatchObject({ entity_id: target.id, details: { status: "limited" } });
 
     const p = await createProduct(store.id, { price: 1000, freeDelivery: true });
-    await order([{ productId: p.id, quantity: 1 }]);
+    // Payouts come from bank-transfer sales won.lk has received (cash on delivery is paid to the seller directly).
+    await call(placeOrder, "/api/orders", {
+      method: "POST",
+      body: { items: [{ productId: p.id, quantity: 1 }], paymentMethod: "bank_transfer", billing },
+      cookie: buyer.cookie,
+    });
     const tx = (await queryOne<{ id: string }>("SELECT st.id FROM seller_transactions st JOIN order_items oi ON oi.id = st.order_item_id WHERE oi.product_id = $1", [p.id]))!;
     await call(confirmTransaction, `/api/admin/transactions/${tx.id}`, { method: "PATCH", cookie: admin.cookie, body: { confirmed: true } }, params({ id: tx.id }));
     expect(await latest("payment.confirmed")).toMatchObject({ entity_type: "seller_transaction", entity_id: tx.id });
@@ -137,7 +143,26 @@ describe("audit log", () => {
 
 describe("encrypted bank details", () => {
   const bank = { name: "Seller One", accountNumber: "1234567890", bankName: "Demo Bank", branch: "Colombo", contactNumber: "0112345678" };
-  const application = (b: object) => ({ businessName: "Crypto Shop", fullName: "Owner", address: "1 Road", telephone: "0112223334", email: "shop@example.com", aboutStore: "About us", bankDetails: bank, ...b });
+  const application = (b: object) => ({ businessName: "Crypto Shop", fullName: "Owner", address: "1 Road", city: "Galle", telephone: "0112223334", email: "shop@example.com", aboutStore: "About us", bankDetails: bank, ...b });
+
+  it("asks for the seller's city, lets only the owner change it, and keeps it private", async () => {
+    const owner = await createUser();
+    const apply = (b: object) => call(createStore, "/api/stores", { method: "POST", cookie: owner.cookie, body: application(b) });
+    expect((await apply({ city: " " })).status).toBe(400);
+    const created = await apply({ city: "Dharga town" });
+    expect(created.json.store.city).toBe("Dharga town");
+
+    const change = (cookie: string, body: object) => call(updateMyStore, "/api/stores/mine", { method: "PATCH", cookie, body });
+    expect((await change(owner.cookie, { city: "" })).status).toBe(400);
+    expect((await change(owner.cookie, { city: "Beruwala" })).json.store.city).toBe("Beruwala");
+    expect((await change(owner.cookie, { coverImage: null })).json.store.city).toBe("Beruwala"); // other changes leave it alone
+    await change((await createUser()).cookie, { city: "Elsewhere" });
+
+    await query("UPDATE stores SET status = 'active' WHERE id = $1", [created.json.store.id]);
+    const publicView = (await call(publicStores, "/api/stores")).json.find((s: { id: string }) => s.id === created.json.store.id);
+    expect(publicView.city).toBe("");
+    expect((await queryOne<{ city: string }>("SELECT city FROM stores WHERE id = $1", [created.json.store.id]))!.city).toBe("Beruwala");
+  });
 
   it("stores them encrypted (never as plaintext) and shows them only to the owner and admins", async () => {
     const owner = await createUser();
@@ -160,6 +185,38 @@ describe("encrypted bank details", () => {
     await call(setStoreStatus, `/api/admin/stores/${res.json.store.id}`, { method: "PATCH", cookie: admin.cookie, body: { status: "active" } }, params({ id: res.json.store.id }));
     const publicView = (await call(publicStores, "/api/stores")).json.find((s: { id: string }) => s.id === res.json.store.id);
     expect(publicView.bankDetails).toEqual({ name: "", accountNumber: "", bankName: "", branch: "", contactNumber: "" });
+  });
+
+  it("details that can't be decrypted are flagged on their own store, without failing the list or the owner's page", async () => {
+    const apply = async () => {
+      const owner = await createUser();
+      const res = await call(createStore, "/api/stores", { method: "POST", cookie: owner.cookie, body: application({}) });
+      return { owner, id: res.json.store.id as string };
+    };
+    const good = await apply();
+    const bad = await apply();
+    const saved = process.env.BANK_DETAILS_KEY;
+    process.env.BANK_DETAILS_KEY = Buffer.alloc(32, 7).toString("base64");
+    const otherKey = encryptBankDetails(bank);
+    process.env.BANK_DETAILS_KEY = saved;
+    await query("UPDATE stores SET bank_details_enc = $2 WHERE id = $1", [bad.id, otherKey]);
+
+    const list = await call(adminStores, "/api/admin/stores", { cookie: admin.cookie });
+    expect(list.status).toBe(200);
+    const find = (id: string) => list.json.find((s: { id: string }) => s.id === id);
+    expect(find(good.id).bankDetails).toEqual(bank);
+    expect(find(good.id).bankDetailsUnreadable).toBeUndefined();
+    expect(find(bad.id)).toMatchObject({ bankDetailsUnreadable: true, bankDetails: { accountNumber: "" } });
+
+    const mine = await call(myStore, "/api/stores/mine", { cookie: bad.owner.cookie });
+    expect(mine.status).toBe(200);
+    expect(mine.json.store).toMatchObject({ id: bad.id, bankDetailsUnreadable: true });
+    const approved = await call(setStoreStatus, `/api/admin/stores/${bad.id}`, { method: "PATCH", cookie: admin.cookie, body: { status: "active" } }, params({ id: bad.id }));
+    expect(approved.status).toBe(200);
+    const publicView = (await call(publicStores, "/api/stores")).json.find((s: { id: string }) => s.id === bad.id);
+    expect(publicView.bankDetailsUnreadable).toBeUndefined();
+    // What is saved is untouched, so restoring the key brings the details back.
+    expect((await queryOne<{ bank_details_enc: string }>("SELECT bank_details_enc FROM stores WHERE id = $1", [bad.id]))!.bank_details_enc).toBe(otherKey);
   });
 
   it("still reads a store saved in plaintext before encryption existed", async () => {

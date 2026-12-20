@@ -19,6 +19,13 @@ export interface DayRange {
   max: number;
 }
 
+/** 2,3 -> "2-3 days"; 3,3 -> "3 days"; 1,1 -> "1 day"; 0 (unknown) -> "". */
+export function formatDays(min: number, max: number): string {
+  if (max <= 0) return "";
+  if (min === max) return `${max} ${max === 1 ? "day" : "days"}`;
+  return `${min}-${max} days`;
+}
+
 /** "2–3 days" → {2,3}; "3 business days" → {3,3}; text with no number → null. */
 export function parseDayRange(text: string | undefined | null): DayRange | null {
   const numbers = (text ?? "").match(/\d+/g)?.map(Number);

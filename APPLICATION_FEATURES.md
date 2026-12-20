@@ -445,6 +445,21 @@ A full-stack Next.js e-commerce marketplace platform with buyer, seller, and adm
   - Reactivate buyer button (restore access)
   - Toggle between active/limited status
 
+### Orders (`/admin/orders`)
+- **Orders List:**
+  - Shows the current month's orders by default; last month, all dates or a custom date range (Sri Lanka time)
+  - Search by order ID, buyer, seller, product, phone, email, address, tracking number, transaction ID or request ID. A search covers all dates unless a period is chosen
+  - Filter by seller, by buyer and by order status
+  - Also opened from "View orders" on the Sellers and Buyers pages
+
+- **Order Page (`/admin/orders/[orderId]`):**
+  - Totals, payment method, delivery address, order note and tracking steps
+  - Buyer account and seller details, with links to message them and see their other orders
+  - Every item: shipment, deadlines, payment, won.lk fee, payout, reported purchase and the buyer's review
+  - Cancellation / refund / return requests, and the balance corrections they caused
+  - Messages between the buyer and the seller, and with won.lk, about the order
+  - History of everything that happened, including admin actions
+
 ### Seller Payments Management (`/admin/sellers/payments`)
 - **Store Selection:**
   - Dropdown to select seller/store

@@ -32,9 +32,13 @@ function CheckoutInner() {
   const { items, updateQuantity, clearCart } = useCart();
   const { products, loading: productsLoading } = useProducts();
   const { role, hydrated, address } = useAuth();
-  const { data: buyProduct, isLoading: buyLoading } = useGetProductQuery(buySlug ?? skipToken);
+  const { data: buyProduct, isLoading: buyLoading } = useGetProductQuery(buySlug ?? skipToken, {
+    refetchOnMountOrArgChange: true, // the seller may have gone on vacation since the product page was loaded
+  });
   const [submitOrder, { isLoading: placing }] = usePlaceOrderMutation();
   const [error, setError] = useState("");
+  /** The order is saved and the confirmation page is loading: nothing here may be shown or sent again. */
+  const [placed, setPlaced] = useState(false);
   const [buyQty, setBuyQty] = useState<number | null>(null);
   const dispatch = useAppDispatch();
   const billing = useAppSelector((state) => state.checkout.billing);
@@ -67,7 +71,7 @@ function CheckoutInner() {
 
   // Only offer a payment method if every item accepts it.
   const allowedPaymentMethods = ALL_PAYMENT_METHODS.filter((method) => lines.every((l) => l.paymentMethods.includes(method)));
-  const hasProblem = lines.some((l) => l.unavailable || l.stock === 0 || l.quantity > l.stock);
+  const hasProblem = lines.some((l) => l.unavailable || l.onVacation || l.stock === 0 || l.quantity > l.stock);
 
   const canSaveAddress = role === "buyer" || role === "seller";
   const hasPrefilled = useRef(false);
@@ -86,7 +90,7 @@ function CheckoutInner() {
     dispatch(setSaveAddress(true));
   }, [address, dispatch]);
 
-  if (!hydrated || productsLoading || (buySlug && buyLoading)) return <PageLoader />;
+  if (placed || !hydrated || productsLoading || (buySlug && buyLoading)) return <PageLoader />;
 
   // Buyers must have an account before they can purchase.
   if (role === "guest") {
@@ -133,7 +137,7 @@ function CheckoutInner() {
 
   const placeOrder = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (lines.length === 0 || allowedPaymentMethods.length === 0 || hasProblem) return;
+    if (placing || lines.length === 0 || allowedPaymentMethods.length === 0 || hasProblem) return;
     setError("");
 
     try {
@@ -154,6 +158,7 @@ function CheckoutInner() {
         saveAddress: canSaveAddress && saveAddress,
       }).unwrap();
 
+      setPlaced(true);
       if (!buySlug) clearCart();
       dispatch(resetCheckout());
       router.push(`/order/${order.id}/confirmation?method=${paymentMethod}`);

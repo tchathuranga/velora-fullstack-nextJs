@@ -33,6 +33,7 @@ import { VariationSummaryTable } from "@/components/seller/VariationSummaryTable
 import { useAuth } from "@/context/AuthContext";
 import { useCategories } from "@/context/CategoriesContext";
 import { getCategoryById } from "@/lib/data/categories";
+import { RETURN_WINDOW_DAYS } from "@/lib/cases";
 import { uploadImage } from "@/lib/upload";
 import { CreateProductInput, getErrorMessage, useCreateProductMutation, useUpdateProductMutation } from "@/Redux/api";
 import { VariationAttribute, PaymentMethod, Product } from "@/types";
@@ -111,6 +112,7 @@ export function ProductForm({ product }: { product?: Product }) {
   }
 
   const hasVariations = Boolean(variations && variations.combinations.length > 0);
+  const variationsOnSale = Boolean(variations?.combinations.some((c) => c.compareAtPrice));
   const condition = conditionChoice === "custom" ? conditionCustom.trim() : conditionChoice;
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -134,6 +136,9 @@ export function ProductForm({ product }: { product?: Product }) {
     if (!hasVariations && compareAtPrice && Number(compareAtPrice) <= Number(price)) {
       return setFormError("The original price must be higher than the selling price.");
     }
+    if (variations?.combinations.some((c) => c.compareAtPrice && c.compareAtPrice <= c.price)) {
+      return setFormError("Each variation's original price must be higher than its selling price.");
+    }
 
     const input: CreateProductInput = {
       title,
@@ -142,7 +147,7 @@ export function ProductForm({ product }: { product?: Product }) {
       price: Number(price) || 0,
       // A sale: the original price, optionally with the day it ends (the end of that day in Sri Lanka).
       compareAtPrice: !hasVariations && compareAtPrice ? Number(compareAtPrice) : null,
-      saleEndsAt: !hasVariations && compareAtPrice && saleEndsAt ? `${saleEndsAt}T23:59:59+05:30` : null,
+      saleEndsAt: (hasVariations ? variationsOnSale : compareAtPrice) && saleEndsAt ? `${saleEndsAt}T23:59:59+05:30` : null,
       quantity: Math.max(0, Math.floor(Number(quantity)) || 0),
       brand: brand.trim(),
       condition,
@@ -300,16 +305,27 @@ export function ProductForm({ product }: { product?: Product }) {
         <ProductPhotoGrid />
 
         {hasVariations ? (
-          <p className="rounded-lg bg-slate-50 p-3 text-sm text-[var(--color-muted)]">
-            Price and quantity are set for each variation below.
-          </p>
+          <div className="space-y-5">
+            <p className="rounded-lg bg-slate-50 p-3 text-sm text-[var(--color-muted)]">
+              Price, quantity and the original price (for a sale) are set for each variation below.
+            </p>
+            {variationsOnSale && (
+              <Input
+                label="Sale ends (optional)"
+                type="date"
+                value={saleEndsAt}
+                hint="Applies to every variation that has an original price. Leave empty for a sale with no end date."
+                onChange={(e) => dispatch(setField({ field: "saleEndsAt", value: e.target.value }))}
+              />
+            )}
+          </div>
         ) : (
           <>
           <div className="grid gap-5 sm:grid-cols-2">
             <Input
               label="Price"
               type="number"
-              min={0}
+              min={0.01}
               step="any"
               required
               value={price}
@@ -503,7 +519,7 @@ export function ProductForm({ product }: { product?: Product }) {
             className="mt-0.5 h-4 w-4 accent-[var(--color-primary)]"
           />
           <span>
-            Seller accepts returns within 30 days. <span className="text-[var(--color-danger)]">*</span>
+            Seller accepts returns within {RETURN_WINDOW_DAYS} days after the estimated delivery date. <span className="text-[var(--color-danger)]">*</span>
           </span>
         </label>
       </section>

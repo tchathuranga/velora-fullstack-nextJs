@@ -6,6 +6,7 @@ import { useEffect } from "react";
 import { ShieldCheck, ArrowLeft, LogOut } from "lucide-react";
 import { useAuth } from "@/context/AuthContext";
 import { AdminNav } from "@/components/admin/AdminNav";
+import { NotificationBell } from "@/components/layout/NotificationBell";
 
 const LOGIN_PATH = "/admin/login";
 
@@ -38,6 +39,7 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
             <span className="text-sm font-semibold">won.lk Admin</span>
           </div>
           <div className="flex items-center gap-4">
+            {isAuthorized && !isLoginPage && <NotificationBell className="text-white/70 hover:bg-white/10 hover:text-white" />}
             {isAuthorized && !isLoginPage && (
               <button
                 type="button"

@@ -49,6 +49,7 @@ export default function SellRegisterPage() {
         businessName: field("businessName"),
         fullName: field("fullName"),
         address: field("address"),
+        city: field("city"),
         telephone: field("telephone"),
         email: field("email"),
         aboutStore: field("aboutStore"),
@@ -93,7 +94,10 @@ export default function SellRegisterPage() {
             <Input label="Full name" name="fullName" required />
             <Input label="Business name" name="businessName" required />
           </div>
-          <Input label="Business Address" name="address" required />
+          <div className="grid gap-5 sm:grid-cols-2">
+            <Input label="Business Address" name="address" required />
+            <Input label="City" name="city" required maxLength={100} />
+          </div>
           <div className="grid gap-5 sm:grid-cols-2">
             <Input label="Business Telephone" name="telephone" type="tel" required />
             <Input label="Business Email address" name="email" type="email" required />
@@ -103,7 +107,7 @@ export default function SellRegisterPage() {
           <div className="grid gap-5 sm:grid-cols-2">
             <div>
               <span className="mb-1.5 block text-sm font-medium text-slate-700">Cover photo</span>
-              <ImageDropzone label="Upload cover photo" className="aspect-video" onFileSelect={setCoverFile} />
+              <ImageDropzone label="Upload cover photo" aspectClassName="aspect-video" onFileSelect={setCoverFile} />
             </div>
             <div>
               <span className="mb-1.5 block text-sm font-medium text-slate-700">Profile photo</span>

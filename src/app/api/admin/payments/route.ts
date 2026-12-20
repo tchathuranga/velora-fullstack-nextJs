@@ -1,23 +1,30 @@
 import { requireAdmin } from "@/server/auth";
+import { runCaseSweeps } from "@/server/cases";
 import { query } from "@/server/db";
 import { ok, route } from "@/server/http";
-import { TransactionRow, toTransaction } from "@/server/serializers";
+import { fullBalance } from "@/server/payments";
 
-/** Every seller transaction plus what each store has already been paid out. */
+/** Every approved (or limited) store with its current balance, for the admin's seller payments menu. */
 export const GET = route(async (req) => {
   await requireAdmin(req);
-  const [transactions, payouts] = await Promise.all([
-    query<TransactionRow>(
-      `SELECT id, store_id, product_title, payment_method, amount, fee_rate, fee_amount, confirmed, payout_id, created_at
-         FROM seller_transactions ORDER BY created_at DESC`,
-    ),
-    query<{ store_id: string; paid_out: number }>(
-      "SELECT store_id, sum(amount) AS paid_out FROM seller_payouts GROUP BY store_id",
-    ),
-  ]);
-
-  return ok({
-    transactions: transactions.map(toTransaction),
-    paidOut: Object.fromEntries(payouts.map((p) => [p.store_id, p.paid_out])) as Record<string, number>,
-  });
+  await runCaseSweeps();
+  const stores = await query<{ id: string; store_name: string; slug: string; selling_limited_at: Date | null; awaiting_receipt: boolean; last_paid_at: Date | null }>(
+    `SELECT s.id, s.store_name, s.slug, s.selling_limited_at,
+            EXISTS (SELECT 1 FROM seller_payouts p WHERE p.store_id = s.id AND p.kind = 'payout' AND p.received_at IS NULL) AS awaiting_receipt,
+            (SELECT max(p.paid_at) FROM seller_payouts p WHERE p.store_id = s.id) AS last_paid_at
+       FROM stores s WHERE s.status IN ('active', 'limited') ORDER BY s.store_name`,
+  );
+  const rows = [];
+  for (const s of stores) {
+    rows.push({
+      storeId: s.id,
+      storeName: s.store_name,
+      storeSlug: s.slug,
+      sellingLimited: s.selling_limited_at !== null,
+      awaitingReceipt: s.awaiting_receipt,
+      ...(s.last_paid_at ? { lastPaidAt: s.last_paid_at.toISOString() } : {}),
+      balance: await fullBalance(s.id),
+    });
+  }
+  return ok(rows);
 });

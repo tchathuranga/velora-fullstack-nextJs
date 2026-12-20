@@ -1,7 +1,7 @@
 "use client";
 
 import clsx from "clsx";
-import { ArrowDown, ArrowUp, ImageIcon } from "lucide-react";
+import { ArrowDown, ArrowUp, ImageIcon, Monitor, Smartphone, type LucideIcon } from "lucide-react";
 import { Banner } from "@/types";
 
 export function BannerList({
@@ -29,7 +29,7 @@ export function BannerList({
             activeId === banner.id ? "bg-[var(--color-primary-light)]" : "hover:bg-slate-50",
           )}
         >
-          <button type="button" onClick={() => onSelect(banner.id)} className="flex flex-1 items-center gap-3">
+          <button type="button" onClick={() => onSelect(banner.id)} className="flex min-w-0 flex-1 items-center gap-3 text-left">
             <span className="flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-md bg-slate-100 text-slate-400">
               {banner.imageUrl ? (
                 // eslint-disable-next-line @next/next/no-img-element
@@ -38,13 +38,19 @@ export function BannerList({
                 <ImageIcon size={16} />
               )}
             </span>
-            <span
-              className={clsx(
-                "truncate text-sm font-medium",
-                activeId === banner.id ? "text-[var(--color-primary)]" : "text-slate-700",
-              )}
-            >
-              {banner.title || "Untitled banner"}
+            <span className="min-w-0 flex-1">
+              <span
+                className={clsx(
+                  "block truncate text-sm font-medium",
+                  activeId === banner.id ? "text-[var(--color-primary)]" : "text-slate-700",
+                )}
+              >
+                {banner.title || "Untitled banner"}
+              </span>
+              <span className="mt-0.5 flex items-center gap-2 text-[11px]">
+                <ImageStatus icon={Monitor} label="Desktop" set={!!banner.imageUrl} />
+                <ImageStatus icon={Smartphone} label="Mobile" set={!!banner.mobileImageUrl} />
+              </span>
             </span>
           </button>
           <div className="flex shrink-0 gap-1">
@@ -70,5 +76,18 @@ export function BannerList({
         </div>
       ))}
     </div>
+  );
+}
+
+/** Whether a banner has its desktop / mobile image uploaded. */
+function ImageStatus({ icon: Icon, label, set }: { icon: LucideIcon; label: string; set: boolean }) {
+  return (
+    <span
+      title={`${label} image ${set ? "uploaded" : "missing"}`}
+      className={clsx("flex items-center gap-0.5", set ? "text-emerald-600" : "text-slate-400")}
+    >
+      <Icon size={11} />
+      {label}
+    </span>
   );
 }

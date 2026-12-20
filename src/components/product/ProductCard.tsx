@@ -1,7 +1,8 @@
 "use client";
 
 import Link from "next/link";
-import { Heart } from "lucide-react";
+import { useRouter } from "next/navigation";
+import { Heart, Pencil } from "lucide-react";
 import clsx from "clsx";
 import { Product } from "@/types";
 import { PlaceholderImage } from "@/components/ui/PlaceholderImage";
@@ -9,9 +10,14 @@ import { StarRating } from "@/components/ui/StarRating";
 import { useWishlist } from "@/context/WishlistContext";
 import { formatCurrency, truncate } from "@/lib/utils";
 
-export function ProductCard({ product }: { product: Product }) {
+export function ProductCard({ product, editable = false }: { product: Product; /** Shows an "Edit" button (for the listing's own seller). */ editable?: boolean }) {
+  const router = useRouter();
   const { isWishlisted, toggleWishlist } = useWishlist();
   const wishlisted = isWishlisted(product.id);
+  // The discount shown on the photo: this listing's own, or the biggest among its variations.
+  const discountPercent = product.compareAtPrice
+    ? Math.round((1 - product.price / product.compareAtPrice) * 100)
+    : (product.maxDiscountPercent ?? 0);
 
   return (
     <Link
@@ -33,6 +39,23 @@ export function ProductCard({ product }: { product: Product }) {
             Out of Stock
           </span>
         ) : null}
+        {discountPercent > 0 && product.status !== "ended" && product.quantity > 0 && (
+          <span className="absolute left-2 top-2 rounded-md bg-[var(--color-danger)] px-2 py-1 text-xs font-bold text-white shadow-sm">
+            {product.compareAtPrice ? "" : "Up to "}-{discountPercent}%
+          </span>
+        )}
+        {editable && (
+          <button
+            type="button"
+            onClick={(e) => {
+              e.preventDefault();
+              router.push(`/seller/products/${product.slug}/edit`);
+            }}
+            className="absolute bottom-2 left-2 flex items-center gap-1 rounded-full bg-white/95 px-2.5 py-1 text-xs font-semibold text-[var(--color-primary)] shadow-sm hover:bg-white"
+          >
+            <Pencil size={12} /> Edit
+          </button>
+        )}
         <button
           type="button"
           onClick={(e) => {
@@ -53,6 +76,11 @@ export function ProductCard({ product }: { product: Product }) {
         </div>
         <p className="mt-auto flex flex-wrap items-baseline gap-x-2 text-base font-semibold text-slate-900">
           {formatCurrency(product.price)}
+          {!product.compareAtPrice && !!product.maxDiscountPercent && (
+            <span className="rounded bg-[var(--color-danger-light)] px-1.5 py-0.5 text-[11px] font-semibold text-[var(--color-danger)]">
+              Up to -{product.maxDiscountPercent}%
+            </span>
+          )}
           {product.compareAtPrice && (
             <>
               <span className="text-xs font-normal text-[var(--color-muted)] line-through">{formatCurrency(product.compareAtPrice)}</span>

@@ -1,6 +1,6 @@
 import { requireSeller } from "@/server/auth";
 import { withTransaction } from "@/server/db";
-import { isUuid, notFound, ok, parseBody, route } from "@/server/http";
+import { conflict, isUuid, notFound, ok, parseBody, route } from "@/server/http";
 import { notify } from "@/server/notifications";
 import { trackingSchema } from "@/server/validation";
 import { todayInColombo } from "@/lib/shipping";
@@ -17,8 +17,19 @@ export const PATCH = route(async (req, ctx: RouteContext<"/api/orders/[id]/items
   const id = rawId.toUpperCase();
 
   await withTransaction(async (client) => {
-    const line = await client.query("SELECT id FROM order_items WHERE order_id = $1 AND id = $2 AND store_id = $3", [id, itemId, session.storeId]);
-    if (!line.rowCount) throw notFound("Order item not found.");
+    const line = await client.query<{ cancelled_at: Date | null; paid: boolean; open_cancel: boolean }>(
+      `SELECT oi.cancelled_at, (t.payment_method IS NULL OR t.payment_method = 'cod' OR t.confirmed) AS paid,
+              EXISTS (SELECT 1 FROM order_cases c WHERE c.order_item_id = oi.id AND c.kind = 'cancel' AND c.status = 'open') AS open_cancel
+         FROM order_items oi LEFT JOIN seller_transactions t ON t.order_item_id = oi.id
+        WHERE oi.order_id = $1 AND oi.id = $2 AND oi.store_id = $3 FOR UPDATE OF oi`,
+      [id, itemId, session.storeId],
+    );
+    const item = line.rows[0];
+    if (!item) throw notFound("Order item not found.");
+    if (item.cancelled_at) throw conflict("This item was cancelled, so it must not be shipped.");
+    // Bank transfer: the buyer pays won.lk first; the seller ships only once won.lk has confirmed the payment.
+    if (!item.paid) throw conflict("Won.lk has not received the buyer's payment yet. Please wait before shipping this order.");
+    if (item.open_cancel) throw conflict("The buyer asked to cancel this item. Answer the request in Manage Cancel Requests first.");
     // One shipment per order line; saving again edits the courier / tracking number.
     await client.query(
       `INSERT INTO shipments (order_item_id, tracking_number, courier_name) VALUES ($1, $2, $3)
